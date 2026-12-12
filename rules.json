@@ -61,7 +61,7 @@
       "id": "sweeping_range",
       "name": "Sweeping Range",
       "severity": "structural-soft",
-      "pattern": "\\bfrom\\s+(?!time\\b)(?!scratch\\b)(?!now\\b)(?!day\\b)\\w+\\s+to\\s+\\w+\\b",
+      "pattern": "\\bfrom\\s+(?!time\\b)(?!scratch\\b)(?!now\\b)(?!day\\b)(?!\\d)\\w+\\s+to\\s+(?!\\d)\\w+\\b",
       "flags": "gi",
       "message": "‘From X to Y’ sweep. AI uses these to gesture at breadth; usually padding. Name the specific thing instead."
     },

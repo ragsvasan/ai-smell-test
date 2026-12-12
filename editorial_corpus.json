@@ -1,0 +1,206 @@
+{
+  "_version": "1.0",
+  "_description": "Deterministic Senior-Editor Rules Corpus consulted by the LLM during audits and surgical rewrites. Edit or append custom house rules (e.g. ED-21+) to enforce book-specific editorial standards across every session and model.",
+  "directives": [
+    {
+      "id": "ED-01",
+      "domain": "universal",
+      "title": "Eliminate Negation-Pivot Contrasts",
+      "triggers": ["binary_symmetry", "antithesis_framing", "fiction_dash_antithesis", "nf_dash_antithesis", "fiction_soft_dash_negation", "nf_soft_dash_negation", "closer_binary_button"],
+      "rule": "Do not frame assertions as 'It wasn't X—it was Y', '— not X, just Y', or 'Not just X, but Y'. State the actual thing directly.",
+      "bad_example": "It wasn't anger—it was grief, not deciding anything, just letting the weight settle.",
+      "good_example": "Grief hit before anger could. He stayed where he was.",
+      "anti_pattern": "Never fix one dash-pivot by swapping in 'rather than X, it was Y'."
+    },
+    {
+      "id": "ED-02",
+      "domain": "universal",
+      "title": "Cut Throat-Clearing & Performative Meta-Honesty",
+      "triggers": ["throat_clearing", "nf_modern_editorial_crutch", "fiction_meta_honesty", "wrap_up_opener", "transition_formulae", "nf_mic_drop_opener"],
+      "rule": "Delete narrator wind-ups ('I want to be honest/exact about', 'I want to record plainly', 'It is important to note', 'Here's the thing', 'Ultimately'). Start with the fact itself.",
+      "bad_example": "I want to be exact about that — I didn't almost knock and stop at the last second.",
+      "good_example": "I never reached for the door handle.",
+      "anti_pattern": "Do not replace 'I want to be honest' with 'To be fair' or 'Truthfully'."
+    },
+    {
+      "id": "ED-03",
+      "domain": "universal",
+      "title": "Commit to Concrete Nouns Over Approximation Hedges",
+      "triggers": ["fiction_something_closer_to", "fiction_kind_of_qualifier", "hedge_stacking", "craft_expletive_filler", "craft_stacked_qualifier"],
+      "rule": "Replace approximation hedges ('something close(r) to', 'the kind of X that', 'there was a sense of', 'just really') with the exact emotion, object, or action.",
+      "bad_example": "I feel something close to pride when it happens, the kind of feeling that asks nothing of you.",
+      "good_example": "It makes me proud, plain and uncomplicated.",
+      "anti_pattern": "Do not swap 'something close to X' for 'a quiet form of X' or 'a flicker of X'."
+    },
+    {
+      "id": "ED-04",
+      "domain": "universal",
+      "title": "Obey the Manuscript-Wide Echo Banlist",
+      "triggers": ["echo", "kobak_corpus", "academic_bloat"],
+      "rule": "Remove or vary phrases and pet words listed in the Cross-Chapter Echo Banlist, and NEVER introduce any banlist phrase or Kobak excess-vocab word into a rewrite.",
+      "bad_example": "She'd told me once, quietly, that the whole thing had felt palpable.",
+      "good_example": "Years earlier she had warned me the arrangement would sour.",
+      "anti_pattern": "Do not replace one echoed cliché with another pet word ('visceral', 'lingered', 'tethered')."
+    },
+    {
+      "id": "ED-05",
+      "domain": "universal",
+      "title": "Break Tricolon & Binary Cadence Loops",
+      "triggers": ["TRI", "tricolon_saturation"],
+      "rule": "When three-part lists ('A, B, and C') or 'rather than' binaries stack across consecutive sentences, cut to one or two sharp items or break into separate rhythms.",
+      "bad_example": "None of it followed me out — not the year, not the marriage, not the last question.",
+      "good_example": "The dream broke apart as soon as I sat up.",
+      "anti_pattern": "Keep genuine lists of real concrete items (e.g. 'keys, boarding pass, her card') when they carry narrative weight."
+    },
+    {
+      "id": "ED-06",
+      "domain": "universal",
+      "title": "Control Em-Dash Sprawl",
+      "triggers": ["DSH", "craft_overloaded_sentence", "em_dash_overuse"],
+      "rule": "Never stack 2+ parenthetical em-dash interruptions in a single sentence. Convert excess em-dashes into periods, commas, colons, or cleaner clauses.",
+      "bad_example": "She paused — thinking it over, I assumed — and then — before I could answer — walked out.",
+      "good_example": "She paused, weighing something, then walked out before I could answer.",
+      "anti_pattern": "Do not turn every sentence into choppy 4-word fragments; preserve natural rhythm variance."
+    },
+    {
+      "id": "ED-07",
+      "domain": "universal",
+      "title": "Surgical Restraint & Fact Preservation",
+      "triggers": ["always"],
+      "rule": "Edit ONLY the broken spans and immediate surrounding rhythm. Preserve all plot facts, chronology, character names, numbers, domain terms, and the author's natural voice register.",
+      "bad_example": "Rewriting an entire clean scene into generic punchy noir or casual slang.",
+      "good_example": "Tightening only the flagged sentences so the edit is seamless beside untouched paragraphs.",
+      "anti_pattern": "Never invent plot events, drop proper nouns, or shift POV/tense."
+    },
+    {
+      "id": "ED-08",
+      "domain": "fiction",
+      "title": "Kill Machine-Like 'Too Clean' Chapter Endings",
+      "triggers": ["closer_foreshadowing", "closer_thesis_wrap", "closer_binary_button", "closer_cinematic_fade", "closer_mic_drop", "closer_bookend_echo", "fiction_tidy_epiphany"],
+      "rule": "Never end a chapter on a detached mic-drop line, knowing hindsight foreshadowing ('I didn't know then'), an explanatory thesis wrap, a neat coin-in-pocket metaphor, or a cinematic lights-out fade. End one beat earlier on live action, ordinary motion, or an unresolved detail.",
+      "bad_example": "I did not call anyone that night to tell them about it.",
+      "good_example": "Back at the hotel I emptied my jacket onto the nightstand — room key, boarding pass stub, her card — set my alarm for six, and went to bed.",
+      "anti_pattern": "Never replace one neat epigrammatic closer with a different poetic summary sentence."
+    },
+    {
+      "id": "ED-09",
+      "domain": "fiction",
+      "title": "Trust Subtext — Stop Explaining the Emotion",
+      "triggers": ["fiction_subtext_overexplain", "subtext_overexplained"],
+      "rule": "Delete sentences that announce what a silence, glance, or action 'meant' psychologically. Let physical behavior, dialogue timing, and concrete objects carry the subtext.",
+      "bad_example": "The silence stretched between them, heavy with an unspoken understanding that something had shifted.",
+      "good_example": "Neither of them touched the check. He folded his napkin twice and laid it beside his plate.",
+      "anti_pattern": "Do not make an unreliable or blind narrator suddenly self-diagnose their own motive."
+    },
+    {
+      "id": "ED-10",
+      "domain": "fiction",
+      "title": "Replace Stock Physical & Literary Clichés",
+      "triggers": ["fiction_breath_body_cliche", "fiction_purple_imagery", "cliche_stock_emotion"],
+      "rule": "Replace default LLM body reactions ('breath caught', 'heart hammered', 'shiver down spine') and stock imagery ('symphony of', 'ghost of a smile') with behavior unique to this character and room.",
+      "bad_example": "She let out a breath she didn't know she was holding as a wave of relief washed over her.",
+      "good_example": "She leaned her shoulder against the cold doorframe and let her bag slide to the floor.",
+      "anti_pattern": "Avoid substituting another stock tic like 'jaw clenched' or 'knuckles turned white'."
+    },
+    {
+      "id": "ED-11",
+      "domain": "fiction",
+      "title": "Keep Dialogue Messy & Distinct Across Characters",
+      "triggers": ["fiction_adverb_dialogue_tag", "voice_homogenization"],
+      "rule": "Cut adverbial dialogue tags ('whispered softly', 'replied quietly') and therapist-speak explanations. Give distinct speakers different sentence lengths, evasions, and rhythms.",
+      "bad_example": "\"I feel unheard when you prioritize your timeline over mine,\" she whispered softly.",
+      "good_example": "\"You never check whether I can actually leave the house,\" she said.",
+      "anti_pattern": "Do not add exaggerated dialect or quirky catchphrases; differentiate through rhythm and what each character avoids saying."
+    },
+    {
+      "id": "ED-12",
+      "domain": "fiction",
+      "title": "Cut Distancing Filter Verbs & Participial Tail Pileups",
+      "triggers": ["fiction_filter_verbs", "fiction_participial_tail", "ING"],
+      "rule": "Trim filter verbs ('she felt a surge of', 'he watched as', 'I noticed that') and stacked ', her eyes narrowing, her hand trembling' tails so the POV sits directly in the sensation.",
+      "bad_example": "She stepped back, her eyes narrowing, her fingers gripping the rail as she watched as the ferry pulled out.",
+      "good_example": "She stepped back and gripped the wet rail while the ferry pulled clear of the pilings.",
+      "anti_pattern": "Occasional filter verbs are natural when perception itself is the point (e.g. realizing someone lied)."
+    },
+    {
+      "id": "ED-13",
+      "domain": "universal",
+      "title": "Eliminate Tautologies & Circular Constructions",
+      "triggers": ["silly_circular_always", "silly_tautology_noun", "silly_circular_phrase", "silly_pleonasm"],
+      "rule": "Replace circular phrasing ('he smelled like he always smelled', 'turning at the speed it always turned at', 'happened to actually occur') and pleonasms ('shrugged his shoulders', 'past history') with a concrete sensory fact.",
+      "bad_example": "The ceiling fan was turning at the speed it always turned at, and he smelled like he always smelled.",
+      "good_example": "The ceiling fan ticked on its third blade; he smelled of damp wool and stale cardamom.",
+      "anti_pattern": "Do not replace a circular phrase with vague adjectives ('familiar', 'usual'). Name the real detail."
+    },
+    {
+      "id": "ED-14",
+      "domain": "universal",
+      "title": "Cut Dead Idioms & 'Out of a Movie' Shorthand",
+      "triggers": ["cliche_dead_idiom", "silly_lazy_comparison", "silly_pseudo_deep"],
+      "rule": "Replace worn idioms ('deafening silence', 'without missing a beat') and lazy comparisons ('like something out of a movie') with an observation earned by the scene itself.",
+      "bad_example": "Without missing a beat, she smiled like something out of a movie.",
+      "good_example": "She didn't pause before answering, flashing the same bright smile she used on donors.",
+      "anti_pattern": "Do not over-decorate with purple metaphors when a plain verb works better."
+    },
+    {
+      "id": "ED-15",
+      "domain": "universal",
+      "title": "Fix Mechanical Grammar & Usage Errors Cleanly",
+      "triggers": ["grammar_doubled_word", "grammar_article_mismatch", "grammar_comma_splice", "grammar_punctuation_typo", "grammar_eggcorn_of", "grammar_eggcorn_idiom"],
+      "rule": "Correct objective copy-edit errors (doubled words, a/an mismatches, conjunctive comma splices, eggcorns, stray punctuation) cleanly without altering surrounding style.",
+      "bad_example": "She could of waited, however, the the bus left an hour early.",
+      "good_example": "She could have waited; however, the bus left an hour early.",
+      "anti_pattern": "Do not rewrite a narrator's deliberate spoken vernacular inside dialogue unless it is clearly a typo."
+    },
+    {
+      "id": "ED-16",
+      "domain": "universal",
+      "title": "Replace Wordy Bloat & Verb-Murder Nominalizations",
+      "triggers": ["craft_wordy_bloat", "craft_verb_murder"],
+      "rule": "Swap bureaucratic padding ('in order to', 'due to the fact that', 'made a decision to', 'came to the realization that') for one strong verb or preposition.",
+      "bad_example": "Due to the fact that he made a decision to leave early in order to avoid traffic, we missed him.",
+      "good_example": "Because he decided to leave early to beat traffic, we missed him.",
+      "anti_pattern": "Keep a character's stiff phrasing inside dialogue if formality is part of their personality."
+    },
+    {
+      "id": "ED-17",
+      "domain": "universal",
+      "title": "De-Glue Sticky & Overloaded Sentences",
+      "triggers": ["craft_sticky_sentence", "craft_overloaded_sentence", "craft_prep_chain", "RHY", "RPT"],
+      "rule": "Split 60+ word tangles, cut >65% glue-word filler, and vary sentence openings and lengths so prose breathes like a human voice.",
+      "bad_example": "There was a lot of the kind of talk that made it seem as though what was going to happen in the middle of the week at the end of the month would be hard to deal with.",
+      "good_example": "Everyone talked as if month-end would break the schedule.",
+      "anti_pattern": "Do not flatten deliberate long lyrical sentences into uniform 12-word sentences (flat burstiness)."
+    },
+    {
+      "id": "ED-18",
+      "domain": "universal",
+      "title": "Break Passive-Voice & Hedged-Verb Clusters",
+      "triggers": ["craft_passive_cluster", "craft_hedged_verb_cluster"],
+      "rule": "When passive constructions or 'started/began/seemed to' hedges cluster in one paragraph, make the acting subject perform the verb directly.",
+      "bad_example": "The door was opened by the clerk, and she started to walk in as the ledger was handed to her.",
+      "good_example": "The clerk opened the door and handed her the ledger as she stepped inside.",
+      "anti_pattern": "Keep a single passive when the object — not the actor — is the rightful focus of the sentence."
+    },
+    {
+      "id": "ED-19",
+      "domain": "universal",
+      "title": "Eliminate Accidental Close-Range Word Echoes",
+      "triggers": ["silly_close_echo"],
+      "rule": "When a distinctive content word repeats awkwardly within a few words in the same sentence ('arrived... arrived', 'paying... paying'), rephrase one occurrence or cut the redundant clause.",
+      "bad_example": "It was a decision arrived at the way I arrived at most decisions.",
+      "good_example": "I settled on it the way I settled most things: by waiting until the other options closed.",
+      "anti_pattern": "Preserve intentional rhetorical repetition when it clearly creates deliberate emotional rhythm."
+    },
+    {
+      "id": "ED-20",
+      "domain": "nonfiction",
+      "title": "Replace Abstract Inflation With Concrete Evidence",
+      "triggers": ["puffed_up_relevance", "nf_consultant_verb_phrase", "nf_not_merely_pivot", "NOM"],
+      "rule": "Replace inflated claims ('transformative', 'paradigm shift', 'navigating the complexities') and abstract -tion/-ment noun stacks with named actors, concrete mechanisms, and verifiable numbers.",
+      "bad_example": "Organizations utilize comprehensive methodologies to foster a culture of transformative optimization.",
+      "good_example": "Our team replaced three legacy queues with one partitioned log, cutting p99 latency from 420ms to 38ms.",
+      "anti_pattern": "Never fabricate statistics or examples; tighten what the author actually stated."
+    }
+  ]
+}

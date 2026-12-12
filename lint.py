@@ -18,6 +18,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent
 BURSTINESS_THRESHOLD = 3.8
+BURSTINESS_MIN_SENTENCES = 5  # below this, std-dev over so few sentences is noise, not signal
 PARAGRAPH_UNIFORMITY_CV = 0.30
 DENSITY_MODERATE = 3.0
 DENSITY_HIGH = 8.0
@@ -61,12 +62,80 @@ def load_corpus() -> re.Pattern | None:
 
 
 # ---------------------------------------------------------------------------
+# Aggregate mode — manuscript-wide corpus-word frequency across many files
+# ---------------------------------------------------------------------------
+
+def aggregate_corpus_scan(paths: list[Path], corpus_regex: re.Pattern) -> tuple[list[dict], int]:
+    """
+    Cross-file corpus-word frequency. The normal single-file mode can only see
+    a word clustered within one file; it can't see the same word appearing a
+    few times each across several separate files, which never looks dense
+    enough in any one of them to flag. This scans a whole directory together
+    and reports per-word count, how many distinct files it appeared in, and
+    a manuscript-wide rate — same "signal, not verdict" philosophy as the rest
+    of this tool: no hard pass/fail here, just numbers for a human to judge.
+    """
+    per_word: dict[str, dict] = {}
+    total_words = 0
+    for p in paths:
+        text = p.read_text(encoding='utf-8', errors='ignore')
+        total_words += len(text.split())
+        seen_in_this_file: set[str] = set()
+        for m in corpus_regex.finditer(text):
+            word = m.group(0).lower()
+            per_word.setdefault(word, {'word': word, 'count': 0, 'files': set()})
+            per_word[word]['count'] += 1
+            seen_in_this_file.add(word)
+        for word in seen_in_this_file:
+            per_word[word]['files'].add(p.name)
+
+    results = []
+    for entry in per_word.values():
+        results.append({
+            'word': entry['word'],
+            'count': entry['count'],
+            'file_count': len(entry['files']),
+            'files': sorted(entry['files']),
+            'rate_per_1000w': round(entry['count'] / total_words * 1000, 2) if total_words else 0.0,
+        })
+    results.sort(key=lambda r: (-r['file_count'], -r['count']))
+    return results, total_words
+
+
+def format_aggregate(results: list[dict], total_words: int, file_count: int) -> str:
+    lines = [f"Aggregate corpus scan — {file_count} files, {total_words} words"]
+    lines.append(
+        "Cross-file overuse: a word appearing a few times each across several "
+        "scenes, not clustered in one — the per-file check can't see this shape."
+    )
+    lines.append("")
+    shown = [r for r in results if r['file_count'] >= 2]
+    if not shown:
+        lines.append("No corpus word appears in 2+ files. Nothing to flag at the aggregate level.")
+    else:
+        lines.append(f"{len(shown)} word(s) appear in 2+ files:")
+        lines.append("")
+        for r in shown:
+            file_list = ', '.join(r['files'][:5]) + ('...' if len(r['files']) > 5 else '')
+            lines.append(
+                f"  {r['word']:<20s} {r['count']:>3d}x across {r['file_count']} files "
+                f"({r['rate_per_1000w']}/1000w) — {file_list}"
+            )
+    lines.append("")
+    lines.append(
+        "Signal, not verdict, same as everywhere else in this tool. A handful of "
+        "files sharing a word is often just consistent voice, not an AI tell."
+    )
+    return '\n'.join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Per-paragraph analysis — mirrors JS evaluateBurstiness + detectStarterRepetition
 # ---------------------------------------------------------------------------
 
 def evaluate_burstiness(text: str) -> tuple[bool, float]:
     sentences = [s.strip() for s in re.split(r'[.!?]+', text) if s.strip()]
-    if len(sentences) < 3:
+    if len(sentences) < BURSTINESS_MIN_SENTENCES:
         return False, 0.0
     counts = [len(s.split()) for s in sentences]
     mean = sum(counts) / len(counts)
@@ -422,7 +491,31 @@ def main() -> None:
     parser.add_argument('--json', action='store_true', dest='json_output', help='emit JSON')
     parser.add_argument('--html', action='store_true', dest='html_output',
                         help='emit self-contained HTML (hover tooltips + findings list)')
+    parser.add_argument('--aggregate', metavar='DIR',
+                        help='scan every .md file in DIR together for manuscript-wide '
+                             'corpus-word overuse (a word mildly overused across several '
+                             'files, not clustered in one) — separate from single-file mode')
     args = parser.parse_args()
+
+    if args.aggregate:
+        dir_path = Path(args.aggregate)
+        paths = sorted(dir_path.glob('*.md'))
+        if not paths:
+            print(f"No .md files found in {dir_path}", file=sys.stderr)
+            sys.exit(1)
+        corpus_regex = load_corpus()
+        if not corpus_regex:
+            print("No corpus.json loaded — nothing to scan for.", file=sys.stderr)
+            sys.exit(1)
+        results, total_words = aggregate_corpus_scan(paths, corpus_regex)
+        if args.json_output:
+            print(json.dumps(
+                {'total_words': total_words, 'files_scanned': len(paths), 'words': results},
+                indent=2,
+            ))
+        else:
+            print(format_aggregate(results, total_words, len(paths)))
+        return
 
     text = Path(args.file).read_text() if args.file else sys.stdin.read()
     if not text.strip():

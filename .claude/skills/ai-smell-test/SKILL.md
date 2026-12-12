@@ -1,83 +1,69 @@
 # Skill: ai-smell-test
 
-Lint prose for AI-writing patterns using the prose linter.
+Hybrid (fortified static forensics + deterministic Senior-Editor Rules Corpus + active-session LLM) prose linter and novel-scale de-AI workflow. Works identically in **Claude Code** and **Antigravity** with **zero separate API keys** — uses your active session tokens.
 
-## How to invoke
+Repo root on this machine: `/Users/rags/ai-smell-test`
 
+## Three Modes
+
+### Mode A: Quick Single-File Lint
 `/ai-smell-test [flags] [file-path or inline text]`
+- `python3 /Users/rags/ai-smell-test/lint.py <file>` — terminal output
+- `python3 /Users/rags/ai-smell-test/lint.py --json <file>` — structured JSON
+- `python3 /Users/rags/ai-smell-test/lint.py --html <file>` — annotated HTML
+- `python3 /Users/rags/ai-smell-test/lint.py --aggregate <dir>` — cross-file corpus scan
 
-Examples:
-- `/ai-smell-test draft.md` — lint a file, terminal output
-- `/ai-smell-test` — you will paste text, then Claude lints it
-- `/ai-smell-test --json draft.md` — JSON output for further processing / chaining
-- `/ai-smell-test --html draft.md` — produce a self-contained annotated HTML file to send to a writer
+### Mode B: Live Local Visual Workbench (One-at-a-Time Browser UI + Direct File Apply)
+When the user wants a visual side-by-side UI that writes directly back to their manuscript:
+```bash
+/Users/rags/ai-smell-test/review.sh <path-to-file-or-drafts-folder> [fiction|nonfiction|hybrid] [port]
+```
+Stop when done with `/Users/rags/ai-smell-test/stop-review.sh`.
 
-## What you do
+### Mode C: Step-by-Step One-at-a-Time Review Directly in Chat (Claude Code / Antigravity)
+When the user asks to de-AI a novel, chapter, or document and review **one passage at a time**:
 
-1. If the user provided a file path, run:
+1. **Full Static Scan** (catches AI-ness, machine-like chapter endings, clichés, tautologies like *"he smelled like he always smelled"*, grammar/usage bugs, sticky sentences, and cross-chapter echoes at 0 LLM token cost):
+   ```bash
+   python3 /Users/rags/ai-smell-test/novel_smell.py scan <path> --profile <fiction|nonfiction|hybrid>
    ```
-   python3 <repo-root>/lint.py [flags] <file-path>
+2. **Calibrate Author Voice Bible** (once per manuscript; include any book-specific house rules via `--note` and protected character/place names via `--preserve`):
+   ```bash
+   python3 /Users/rags/ai-smell-test/novel_smell.py calibrate <path> --preserve "Name1,Name2"
    ```
-   where `<repo-root>` is the directory containing `lint.py` (same dir as `corpus.json` and `rules.json`).
-
-2. If the user provided inline text (no file path), write it to a temp file and run lint.py on it, then delete the temp file.
-
-3. If no argument at all, ask the user to paste the text they want linted, then proceed as in step 2.
-
-4. Print the output verbatim. Do not summarise, reword, or editorialize the findings — the linter output is the response.
-
-5. After the output, offer one optional follow-up:
-   - If there were findings: "Want me to rewrite any of the flagged paragraphs?" or "Want an annotated HTML export to send to the writer? (`--html`)"
-   - If the text is clean: say nothing extra.
-
-## Flags
-
-| Flag | Output |
-|------|--------|
-| *(none)* | Human-readable terminal text |
-| `--json` | Structured JSON — use for chaining into other tools or scripts |
-| `--html` | Self-contained HTML file with hover tooltips on flagged spans + findings list at the bottom. No CDN — renders offline and in email clients. Save with `> annotated-review.html` or pipe to a file. |
-
-## Finding codes
-
-Density-feeding (lexical):
-- `[SEV]` — severe: strong AI signal (throat-clearing, grandiosity puffery)
-- `[STR]` — structural / corpus: LLM padding terms or Kobak et al. 2025 excess-vocabulary words
-- `[CRP]` — corpus-only hit: single word from the Kobak et al. 2025 excess-vocabulary list
-
-Soft signals (flagged but **excluded from lexical density** — good human writers trip these):
-- `[SFT]` — structural shape: "from X to Y" sweep, "not about X, it's about Y" antithesis, formulaic wrap-up openers
-- `[PUN]` — paragraph-length uniformity: paragraph word-counts suspiciously even (document-level)
-- `[RHY]` — flat rhythm: sentence-length std dev below 3.8 (softest signal — can be human style)
-- `[RPT]` — repeated sentence opener
-
-## Density thresholds
-
-| Lexical density | Label |
-|-----------------|-------|
-| < 3 / 1000w | within human baseline |
-| 3–8 / 1000w | moderate — examine clusters |
-| > 8 / 1000w | high — strong signal |
-
-## Installing globally
-
-To use this skill in any project (not just this repo), copy the skill file:
-
-```bash
-cp .claude/skills/ai-smell-test.md ~/.claude/skills/ai-smell-test.md
-```
-
-Or fetch directly:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/ragsvasan/ai-smell-test/main/.claude/skills/ai-smell-test.md \
-  -o ~/.claude/skills/ai-smell-test.md
-```
-
-You also need `lint.py`, `corpus.json`, and `rules.json` somewhere accessible. Clone the repo and point to it:
-
-```bash
-git clone https://github.com/ragsvasan/ai-smell-test ~/ai-smell-test
-```
-
-Then edit the skill file to set `<repo-root>` to `~/ai-smell-test`.
+3. **Pull a Deterministic Corpus-Guided Batch**:
+   ```bash
+   python3 /Users/rags/ai-smell-test/novel_smell.py next-batch <path> --scenes 2 --max-words 2500 --format md
+   ```
+   - Follow EVERY **Mandatory Editorial Rules Corpus (`ED-01`..`ED-20`)** directive injected into the packet (see `/Users/rags/ai-smell-test/editorial_corpus.json` or `novel_smell.py rules`).
+   - Draft surgical, voice-faithful rewrites and cite `rules_applied: ["ED-XX", ...]`.
+4. **Verify Through the Anti-Regression Gate**:
+   ```bash
+   python3 /Users/rags/ai-smell-test/novel_smell.py submit-audit <path> --input <audit.json>
+   python3 /Users/rags/ai-smell-test/novel_smell.py submit-rewrites <path> --input <rewrites.json>
+   ```
+   If `needs_revision > 0`, fix any flagged regression and re-submit until `needs_revision == 0`.
+5. **Present ONE Passage at a Time to the User** (clean, easy to comprehend — NEVER dump 10 diffs at once!):
+   ```bash
+   python3 /Users/rags/ai-smell-test/novel_smell.py review-one <path> --filter suggested --index 0
+   ```
+   Present ONLY that single passage cleanly:
+   - **Where:** Chapter & line
+   - **Why it's flagged:** 1–2 crisp bullets (plain English)
+   - **Original** vs **Suggested Rewrite** (plus rules applied)
+   - Ask simply: **Accept**, **Give your own rewrite**, or **Keep original**?
+6. **Apply Immediately on User Approval**:
+   - Accept & patch straight to disk (with automatic backup + re-scan):
+     ```bash
+     python3 /Users/rags/ai-smell-test/novel_smell.py decide <path> --id <pid> --action accept --apply
+     ```
+   - User's custom rewrite (verified + patched straight to disk):
+     ```bash
+     python3 /Users/rags/ai-smell-test/novel_smell.py decide <path> --id <pid> --action custom --text "..." --apply
+     ```
+   - Keep original:
+     ```bash
+     python3 /Users/rags/ai-smell-test/novel_smell.py decide <path> --id <pid> --action keep
+     ```
+   - Immediately show the next passage (`review-one --index 0`).
+   - **Never run `git commit`** unless the user explicitly asks to commit.

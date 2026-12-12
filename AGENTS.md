@@ -1,0 +1,76 @@
+# Agent Workflow Guide — Hybrid Novel-Scale AI-Smell Removal
+
+This file enables **Antigravity**, **Claude Code**, or any coding agent to run the full **hybrid (Static Forensics + Session-LLM)** de-AI pipeline on novel-sized manuscripts (50,000–150,000+ words) using **your active session tokens — zero separate API keys or API billing required**.
+
+## Core Principle
+
+Never dump a 100k-word novel into a single LLM prompt. Instead:
+1. **Static scripts (`novel_smell.py`)** scan the entire manuscript locally in <1s, finding lexical rules, Kobak corpus clusters, rhythm flatness, em-dash/antithesis/tricolon abuse, dialogue voice homogenization, AND **cross-chapter echo loops** (phrases/pet words repeated across chapters).
+2. **You (the active LLM session)** only receive tight, prioritized 1,500–2,500 word Review Packets (`next-batch`) containing flagged passages + ±1 context paragraph + the author's Voice Bible + the Cross-Chapter Echo Banlist.
+3. **Every rewrite you propose passes through `submit-rewrites` (Anti-Regression Gate)** — which re-lints your output automatically and rejects any rewrite that accidentally injects a new AI tell, introduces a banned echo word, or drops a preserved term!
+
+---
+
+## Step-by-Step Protocol When the User Asks to De-AI a Document / Novel
+
+### 1. Scan the Manuscript
+Pick the right profile (`fiction`, `nonfiction`, or `hybrid`):
+```bash
+python3 novel_smell.py scan <path-to-file-or-chapter-dir> --profile <fiction|nonfiction|hybrid>
+```
+Share the executive summary with the user: lexical density, top macro warnings, worst chapters, and cross-chapter echo loops.
+
+### 2. Calibrate the Author's Voice Bible (Recommended Once Per Book)
+```bash
+python3 novel_smell.py calibrate <path> [--samples ch01:s01:p002,ch02:s01:p005] [--preserve "Term1,Term2"]
+```
+If the user has favorite human-written paragraphs, pass them via `--samples`; otherwise auto-calibration extracts rhythm targets from the cleanest paragraphs.
+
+### 3. Work Through Prioritized Batches (Using Active Session Tokens)
+Pull the next highest-smell packet:
+```bash
+python3 novel_smell.py next-batch <path> --scenes 2 --max-words 2500 --format md
+```
+For every scene in the packet:
+1. **Deep LLM Audit** (catch what static scripts CANNOT see):
+   - *Fiction*: subtext over-explaining, tidy chapter/scene epiphanies, homogenized character voices, sanitized/therapy-speak conflict, generic sensory clichés, flat pacing.
+   - *Non-fiction*: throat-clearing, manufactured binary contrasts, abstract Latinate inflation, performative hedging, symmetrical 3-beat padding, mic-drop closers.
+2. **Surgical Voice-Preserving Rewrites (Deterministic Corpus-Driven)**:
+   - Follow every **Mandatory Editorial Rules Corpus (`ED-XX`)** directive included in the packet (and inspect all rules via `novel_smell.py rules` / `editorial_corpus.json`).
+   - Cite the exact rule IDs applied in `rules_applied` (e.g., `["ED-01", "ED-08", "ED-16"]`) on every rewrite.
+   - Rewrite `[TARGET]` paragraphs (plus any `[CONTEXT ONLY]` paragraph where your deep audit found a glaring subtle AI tell).
+   - Obey the **Voice Bible** and **Cross-Chapter Echo Banlist**.
+   - **Never** substitute one LLM tell for another (watch out for `"It wasn't X—it was Y"`, em-dash sprawl, tricolons, and Kobak words!).
+   - Keep all plot facts, chronology, character names, and numbers intact.
+
+### 4. Submit Through the Anti-Regression Gate
+Write your JSON payload (matching `submission_schemas` from `next-batch --format json`) to a temporary file or pipe via stdin:
+```bash
+python3 novel_smell.py submit-audit <path> --input /tmp/audit.json
+python3 novel_smell.py submit-rewrites <path> --input /tmp/rewrites.json
+```
+- **If `submit-rewrites` exits with code 2 (`needs_revision > 0`)**: read the exact `hard_failures` / `warnings` returned for each failed paragraph, fix the rewrite immediately, and re-submit until `needs_revision == 0`!
+
+### 5. Present ONE Passage at a Time (or Launch Live Workbench) & Apply
+Never silently overwrite the user's manuscript, and when reviewing in chat, **show ONE passage at a time** so it is effortless to read and decide:
+```bash
+python3 novel_smell.py review-one <path> --filter suggested --index 0
+```
+Wait for the user's decision (`accept`, their own custom rewrite, or `keep original`), then immediately record & apply that single edit straight to disk (with automatic backup + re-scan):
+```bash
+python3 novel_smell.py decide <path> --id <pid> --action accept --apply
+# or custom rewrite:
+python3 novel_smell.py decide <path> --id <pid> --action custom --text "..." --apply
+# or keep original:
+python3 novel_smell.py decide <path> --id <pid> --action keep
+```
+Alternatively, launch the live browser Review Workbench (One-at-a-Time Focus Mode + one-click direct file apply):
+```bash
+./review.sh <path> <fiction|nonfiction|hybrid>
+```
+**Never run `git commit`** unless the user explicitly asks to check changes in.
+
+### 6. Export Interactive HTML Heatmap (Optional)
+```bash
+python3 novel_smell.py report <path> --html manuscript-smell-report.html
+```

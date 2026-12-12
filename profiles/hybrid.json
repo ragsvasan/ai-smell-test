@@ -1,0 +1,21 @@
+{
+  "_profile": "hybrid",
+  "_description": "Combined fiction + non-fiction profile for narrative non-fiction, memoir, creative journalism, and mixed manuscripts.",
+  "extends": ["fiction", "nonfiction"],
+  "thresholds": {
+    "density_moderate": 3.0,
+    "density_high": 7.5,
+    "em_dash_per_1000w_warn": 13.0,
+    "antithesis_per_1000w_warn": 1.8,
+    "tricolon_per_1000w_warn": 2.5,
+    "burstiness_std_dev_min": 4.0,
+    "paragraph_uniformity_cv": 0.30,
+    "adverb_tag_ratio_warn": 0.22,
+    "nominalization_ratio_warn": 0.09,
+    "echo_min_chapters": 3,
+    "echo_min_count": 4
+  },
+  "include_base_rules": true,
+  "exclude_base_rule_ids": [],
+  "rules": []
+}

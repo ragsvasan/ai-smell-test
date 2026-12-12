@@ -1,0 +1,116 @@
+{
+  "_profile": "fiction",
+  "_description": "Fiction-specific AI prose tells: physical-reaction clichés, over-explained subtext, purple imagery, participial beat crutches, filter verbs, and tidy epiphany endings.",
+  "thresholds": {
+    "density_moderate": 3.0,
+    "density_high": 7.5,
+    "em_dash_per_1000w_warn": 14.0,
+    "antithesis_per_1000w_warn": 1.8,
+    "tricolon_per_1000w_warn": 2.5,
+    "burstiness_std_dev_min": 4.2,
+    "paragraph_uniformity_cv": 0.30,
+    "adverb_tag_ratio_warn": 0.20,
+    "echo_min_chapters": 3,
+    "echo_min_count": 4
+  },
+  "include_base_rules": true,
+  "exclude_base_rule_ids": [],
+  "rules": [
+    {
+      "id": "fiction_breath_body_cliche",
+      "name": "Stock Body/Breath Melodrama",
+      "severity": "severe",
+      "pattern": "\\b(let out a breath (she|he|they|i) didn['’]t know (she|he|they|i) (was|were) holding|breath caught in (his|her|their|my) throat|sent a shiver down (his|her|their|my) spine|a shiver ran down (his|her|their|my) spine|heart hammered against (his|her|their|my) ribs|knuckles turned white|blood ran cold|stomach dropped like a stone|pulse quickened|a lump formed in (his|her|their|my) throat)\\b",
+      "flags": "gi",
+      "message": "Overused AI fiction physical cliché. Replace with a character-specific sensory action or cut it."
+    },
+    {
+      "id": "fiction_subtext_overexplain",
+      "name": "Over-Explained Subtext",
+      "severity": "severe",
+      "pattern": "\\b(unspoken understanding|the weight of the silence|hung heavy in the air|something shifted between (them|us)|a quiet understanding passed between|the air crackled with|the silence stretched between|a silent promise|spoke volumes without saying a word|more than words could (say|express)|the unspoken truth)\\b",
+      "flags": "gi",
+      "message": "AI telling the emotional subtext instead of letting scene action/dialogue carry it."
+    },
+    {
+      "id": "fiction_tidy_epiphany",
+      "name": "Tidy Scene/Chapter Epiphany",
+      "severity": "severe",
+      "pattern": "\\b(and in that moment,? (she|he|they|i) (knew|realized|understood)|everything had changed|nothing would ever be the same|for the first time in (years|months|a long time|his life|her life|their life)|it was only the beginning|and somehow,? that was enough|whatever came next,? (she|he|they) (was|were) ready)\\b",
+      "flags": "gi",
+      "message": "Formulaic AI scene-ending summary/epiphany. Cut the tidy moral and end on concrete action or an unresolved image."
+    },
+    {
+      "id": "fiction_purple_imagery",
+      "name": "Stock AI Literary Imagery",
+      "severity": "structural",
+      "pattern": "\\b(symphony of|crescendo of|labyrinth of|kaleidoscope of|mosaic of|cacophony of|ghost of a smile|a flicker of (recognition|doubt|fear|hope|something)|a wave of (relief|dread|grief|anger|guilt|warmth) washed over|electric hum|obsidian (sky|night|darkness|eyes)|velvet (darkness|night|voice)|piercing (gaze|eyes)|steely (gaze|resolve)|etched (into|onto|across) (his|her|their) (face|features|memory))\\b",
+      "flags": "gi",
+      "message": "High-frequency LLM fiction metaphor. Replace with fresh, concrete detail rooted in this specific world."
+    },
+    {
+      "id": "fiction_participial_tail",
+      "name": "Participial Beat Tail",
+      "severity": "structural-soft",
+      "pattern": ",\\s+(his|her|their)\\s+(eyes|voice|fingers|hands|gaze|jaw|shoulders|heart|breath|expression|tone|lips|chest)\\s+\\w+ing\\b",
+      "flags": "gi",
+      "message": "Cinematic participial tail (', her eyes narrowing'). Fine occasionally; AI stacks these relentlessly."
+    },
+    {
+      "id": "fiction_filter_verbs",
+      "name": "Distancing Filter Verb",
+      "severity": "structural-soft",
+      "pattern": "\\b(she|he|they|i)\\s+(could feel|could see|could hear|could smell|felt a (surge|pang|rush|flicker|twinge|swell) of|watched as|listened as|noticed that|realized that)\\b",
+      "flags": "gi",
+      "message": "Filter verb distances the reader from immediate POV. Often stronger to render the sensation directly."
+    },
+    {
+      "id": "fiction_adverb_dialogue_tag",
+      "name": "Adverbial Dialogue Tag",
+      "severity": "structural-soft",
+      "pattern": "\\b(said|whispered|murmured|replied|asked|answered|muttered|snapped|sighed|breathed)\\s+(softly|quietly|gently|coldly|bitterly|wearily|sharply|fiercely|calmly|evenly|hoarsely|breathlessly|wryly|dryly|sadly|angrily|firmly|tenderly|hesitantly)\\b",
+      "flags": "gi",
+      "message": "Adverbial dialogue tag. Let the dialogue wording or a grounded action beat carry the tone."
+    },
+    {
+      "id": "fiction_dash_antithesis",
+      "name": "Dash-Pivot Antithesis",
+      "severity": "structural",
+      "pattern": "\\b(it|that|this|she|he)\\s+(wasn['’]t|isn['’]t|was not|is not)\\s+[^.!?\\n]{2,50}[—–-]\\s*(it|that|this|she|he)['’]?(s| was| were)?\\b",
+      "flags": "gi",
+      "message": "Signature LLM 'It wasn't X—it was Y' negation pivot. State what it actually was directly."
+    },
+    {
+      "id": "fiction_soft_dash_negation",
+      "name": "Soft Dash-Negation Pivot",
+      "severity": "structural",
+      "pattern": "[—–]\\s*not\\s+[^.!?\\n]{2,45},\\s*(?:just|only|simply|merely|something|a|the)\\b",
+      "flags": "gi",
+      "message": "Modern literary-LLM softened contrast ('— not X, just Y'). Cut the negated foil and name the real thing."
+    },
+    {
+      "id": "fiction_something_closer_to",
+      "name": "Approximation Hedge ('something close(r) to')",
+      "severity": "structural",
+      "pattern": "\\bsomething\\s+closer?\\s+to\\b",
+      "flags": "gi",
+      "message": "High-frequency literary-LLM hedge ('something close/closer to X'). Commit to the exact noun or image."
+    },
+    {
+      "id": "fiction_meta_honesty",
+      "name": "Performative Narrator Precision",
+      "severity": "structural",
+      "pattern": "\\bI want to (?:be (?:honest|exact|clear|fair|careful|plain) about|record (?:that|this) plainly|say (?:this|that) plainly)\\b",
+      "flags": "gi",
+      "message": "LLM narrator meta-honesty throat-clearing ('I want to be exact/honest about'). Just state the fact plainly."
+    },
+    {
+      "id": "fiction_kind_of_qualifier",
+      "name": "'The Kind Of' Qualifier",
+      "severity": "structural-soft",
+      "pattern": "\\bthe kind of\\s+\\w+(?:\\s+\\w+)?\\s+(?:that|who|you|where)\\b",
+      "flags": "gi",
+      "message": "LLM literary qualifying frame ('the kind of X that...'). Fine once; recurring across chapters flattens specificity."
+    }
+  ]
+}

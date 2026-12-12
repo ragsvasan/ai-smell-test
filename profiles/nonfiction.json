@@ -1,0 +1,76 @@
+{
+  "_profile": "nonfiction",
+  "_description": "Non-fiction, book, and essay AI prose tells: editorial throat-clearing, grandiosity, modern contrast pivots, listicle transitions, and abstract filler.",
+  "thresholds": {
+    "density_moderate": 3.0,
+    "density_high": 8.0,
+    "em_dash_per_1000w_warn": 12.0,
+    "antithesis_per_1000w_warn": 2.0,
+    "tricolon_per_1000w_warn": 2.5,
+    "burstiness_std_dev_min": 3.8,
+    "paragraph_uniformity_cv": 0.30,
+    "nominalization_ratio_warn": 0.085,
+    "echo_min_chapters": 3,
+    "echo_min_count": 4
+  },
+  "include_base_rules": true,
+  "exclude_base_rule_ids": [],
+  "rules": [
+    {
+      "id": "nf_modern_editorial_crutch",
+      "name": "Editorial AI Crutch",
+      "severity": "severe",
+      "pattern": "\\b(in today['’]s (fast-paced|rapidly evolving|increasingly|modern|digital|interconnected) (world|landscape|era|age|economy)|in an era (of|where)|here['’]s the (thing|catch|reality|truth)|make no mistake|let['’]s be (clear|honest)|a double-edged sword|a stark reminder|a wake-up call|the bottom line is|the reality is that|the truth is that)\\b",
+      "flags": "gi",
+      "message": "High-signal modern LLM editorial crutch. Cut the wind-up and open with the concrete claim or fact."
+    },
+    {
+      "id": "nf_consultant_verb_phrase",
+      "name": "Consultant / Essay Filler Phrase",
+      "severity": "structural",
+      "pattern": "\\b(navigat(e|es|ing) the (complexities|landscape|nuances|challenges)|foster(s|ed|ing)? a (sense of|culture of|deeper)|shed(s|ding)? light on|pav(e|es|ed|ing) the way (for|toward)|bridg(e|es|ed|ing) the gap|unlock(s|ed|ing)? the (potential|power|secrets|full)|stands? as a (testament|reminder|beacon|symbol)|serves? as a (reminder|catalyst|foundation|cornerstone)|speaks? to the (broader|deeper|larger)|at its core|beyond mere|a testament to|cannot be overstated|the stakes (have never been|could not be) higher)\\b",
+      "flags": "gi",
+      "message": "Formulaic LLM essay phrase. Replace with specific verbs, mechanisms, or concrete evidence."
+    },
+    {
+      "id": "nf_dash_antithesis",
+      "name": "Dash-Pivot Antithesis",
+      "severity": "structural",
+      "pattern": "\\b(it|this|that|they|we)\\s+(isn['’]t|wasn['’]t|aren['’]t|is not|was not|are not)\\s+[^.!?\\n]{2,55}[—–-]\\s*(it|this|that|they|we)['’]?(s|re| was| were)?\\b",
+      "flags": "gi",
+      "message": "Modern LLM negation-pivot ('It isn't X—it's Y'). Assert the positive claim directly."
+    },
+    {
+      "id": "nf_soft_dash_negation",
+      "name": "Soft Dash-Negation Pivot",
+      "severity": "structural",
+      "pattern": "[—–]\\s*not\\s+[^.!?\\n]{2,45},\\s*(?:just|only|simply|merely|something|a|the)\\b",
+      "flags": "gi",
+      "message": "Modern LLM softened contrast ('— not X, just Y'). Cut the negated foil and state the claim directly."
+    },
+    {
+      "id": "nf_not_merely_pivot",
+      "name": "Not-Merely Escalation",
+      "severity": "structural",
+      "pattern": "\\b(more than just|not merely|far more than|goes far beyond|isn['’]t simply|is not simply)\\b",
+      "flags": "gi",
+      "message": "Escalatory AI framing ('more than just X'). Show the substance rather than hyping its significance."
+    },
+    {
+      "id": "nf_mic_drop_opener",
+      "name": "Signpost / Mic-Drop Opener",
+      "severity": "structural-soft",
+      "pattern": "^(Crucially|Importantly|Significantly|Interestingly|Remarkably|Predictably|Unsurprisingly|Fundamentally|Essentially|Put simply|Simply put|In essence|In short|In practice|The takeaway|The result|The lesson)[,:]",
+      "flags": "gim",
+      "message": "Sentence-opening editorial signpost. AI relies on these to announce importance; let the sentence earn it."
+    },
+    {
+      "id": "nf_rhetorical_setup",
+      "name": "Rhetorical Q&A Setup",
+      "severity": "structural-soft",
+      "pattern": "\\b(the question is|the real question is|so what does this mean|why does this matter|what does this tell us|how did we get here)\\?",
+      "flags": "gi",
+      "message": "AI essay rhetorical question setup. Occasional use is fine; recurring across sections reads synthetic."
+    }
+  ]
+}

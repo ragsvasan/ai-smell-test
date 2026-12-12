@@ -1,12 +1,53 @@
 # ai-smell-test
 
-**An explainable prose-quality lens that runs on your own machine.** It shows you *which phrases* in your writing read as machine-generated, and *why* — so you can fix them.
+**An explainable prose-quality lens and novel-scale hybrid (static forensics + session-LLM) de-AI workflow that runs on your own machine.**
 
-Not "is this AI" — **"where does my writing sound like a machine, and why?"**
+Not a black-box "98% AI" detector — it shows you *which spans, structural habits, rhythm patterns, and cross-chapter echoes* read as machine-generated, and pairs fast static scripts with your active **Antigravity** or **Claude Code** session tokens (zero extra API cost) to revise novel-sized manuscripts while verifying no new AI tells sneak back in.
 
-Two modalities, one corpus:
-- **Web SPA** — interactive, highlights flagged spans inline
-- **CLI** (`lint.py`) — headless, pipeable, JSON output for chaining
+Three modalities, one transparent corpus:
+- **Novel-Scale Hybrid CLI** (`novel_smell.py`) — fiction, non-fiction, and hybrid profiles; cross-chapter echo loops; incremental state; token-efficient LLM batches; anti-regression rewrite verifier; safe diff & patch apply; interactive HTML heatmap
+- **Quick CLI** (`lint.py`) — single-file headless linter + `--aggregate` directory scan
+- **Web SPA** (`index.html`) — interactive browser highlighter
+
+---
+
+## Novel-Scale Hybrid Workflow (50k–150k+ words, $0 extra API cost)
+
+Requires Python 3.10+ (standard library only — zero `pip install` needed).
+
+```bash
+# 1. Full static forensics across a novel file or folder of chapter .md/.txt files
+python3 novel_smell.py scan path/to/novel/ --profile fiction      # or nonfiction | hybrid
+
+# 2. Build an Author Voice Bible (rhythm, sentence variance, em-dash budget, preserved terms)
+python3 novel_smell.py calibrate path/to/novel/ --preserve "CharacterName,DomainTerm"
+
+# 3. Pull the next prioritized, token-efficient Review Packet for Antigravity or Claude Code
+python3 novel_smell.py next-batch path/to/novel/ --scenes 2 --max-words 2500 --format md
+
+# 4. In Antigravity or Claude Code, audit subtle smells + draft surgical rewrites,
+#    then pass them through the Anti-Regression Verification Gate:
+python3 novel_smell.py submit-audit path/to/novel/ --input audit.json
+python3 novel_smell.py submit-rewrites path/to/novel/ --input rewrites.json
+
+# 5. Inspect unified diffs, apply atomically (with automatic backups + re-scan), check progress
+python3 novel_smell.py diff path/to/novel/
+python3 novel_smell.py apply path/to/novel/
+python3 novel_smell.py status path/to/novel/
+
+# 6. Export a self-contained offline interactive HTML heatmap report
+python3 novel_smell.py report path/to/novel/ --html manuscript-report.html
+```
+
+**Why hybrid beats LLM-only or static-only on novels:**
+- **Static layer (0 LLM tokens, <1s on 100k words):** catches exact lexical/template rules (`profiles/fiction.json`, `profiles/nonfiction.json`, `profiles/hybrid.json` + `rules.json` + Kobak et al. 2025 `corpus.json`), antithesis/negation-pivot density, tricolon saturation, em-dash rate, multi-scale burstiness, dialogue-tag & speaker-voice homogenization, nominalization bloat, chapter opening/closing monotony, and **cross-chapter echo loops** (phrases & pet words echoed across 3+ chapters).
+- **Session-LLM layer (uses your existing Antigravity / Claude Code tokens):** receives only prioritized high-smell scenes + ±1 context paragraph + your Voice Bible + the manuscript-wide Echo Banlist, focusing its judgment on subtle tells static code can't see (subtext over-explaining, tidy epiphanies, sanitized conflict, generic sensory imagery, voice flattening).
+- **Anti-Regression Verification Gate:** re-lints every proposed LLM rewrite automatically and blocks any edit that injects a new severe AI tell, raises lexical flags, introduces a banned cross-chapter echo word, or drops a protected term.
+- **Optional unattended runner:** `novel_smell.py auto-batch --provider ollama|gemini|openai|anthropic` is also included (stdlib-only) if you ever want headless runs.
+
+See [AGENTS.md](AGENTS.md) for the exact agent protocol used by Antigravity and Claude Code.
+
+---
 
 ## What this is — and isn't
 

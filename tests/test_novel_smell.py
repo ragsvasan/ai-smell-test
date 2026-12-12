@@ -1,0 +1,501 @@
+"""Comprehensive tests for the novel-scale hybrid AI-smell engine."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from smell_engine.cliche_detector import detect_chapter_ending_smells, detect_cliches_and_silly
+from smell_engine.editorial_corpus import load_editorial_corpus, select_directives_for_batch
+from smell_engine.grammar_craft import detect_grammar_and_craft
+from smell_engine.html_report import render_html_report
+from smell_engine.parser import parse_manuscript
+from smell_engine.profiles import load_profile
+from smell_engine.queue_builder import build_next_batch, calibrate_voice, format_batch_markdown
+from smell_engine.state import ProjectState
+from smell_engine.static_analyzer import analyze_manuscript
+from smell_engine.verifier import (
+    apply_verified_rewrites,
+    generate_unified_diff,
+    import_workbench_decisions,
+    record_audits,
+    submit_and_verify_rewrites,
+    verify_rewrite,
+)
+
+
+def _write_sample_fiction_novel(root: Path) -> Path:
+    novel_dir = root / "novel"
+    novel_dir.mkdir(parents=True, exist_ok=True)
+
+    (novel_dir / "ch01.md").write_text(
+        """# Chapter 1: The Harbor
+
+Morning rain tapped against the glass. Mara stood by the pier and watched the ferries dock in gray light. A gull dropped onto a bollard, shook water from its feathers, and screamed at a fisherman hauling wet crates.
+
+She let out a breath she didn't know she was holding. The silence stretched between them, heavy with an unspoken understanding. It wasn't fear—it was relief. Her heart hammered against her ribs, her eyes narrowing, her fingers trembling as the palpable tension lingered in the dim light of the hallway.
+
+"We shouldn't stay here," Mara whispered softly. "Something feels wrong."
+
+"I know," Jonah replied quietly. "Let's head back to the boat before noon."
+
+And in that moment, she realized everything had changed.
+""",
+        encoding="utf-8",
+    )
+
+    (novel_dir / "ch02.md").write_text(
+        """# Chapter 2: The Ledger
+
+Rain streaked the narrow window of the boathouse while Jonah sorted through three soggy binders from 1998. The ink on page 14 had bled into blue smears, making the customs stamp nearly unreadable.
+
+A shiver ran down his spine in the dim light of the hallway. The palpable dread lingered as he turned the brittle paper, his jaw tightening, his breath catching. It wasn't anger—it was grief.
+
+***
+
+Outside, Mara bought two coffees from the corner stand and drank hers black while leaning against a rusted van.
+
+Nothing would ever be the same.
+""",
+        encoding="utf-8",
+    )
+
+    (novel_dir / "ch03.md").write_text(
+        """# Chapter 3: The Crossing
+
+Fog rolled over the breakwater before dawn. They loaded the crates without talking, checking every knot twice because the ferry captain hated loose rigging.
+
+In the dim light of the hallway, a quiet understanding passed between them. The palpable tension lingered, a symphony of creaking timber, wet rope, and distant engines. She felt a surge of resolve etched across his face.
+
+It was only the beginning.
+""",
+        encoding="utf-8",
+    )
+
+    (novel_dir / "ch04.md").write_text(
+        """# Chapter 4: Aftermath
+
+Evening wind rattled the shutters along Harbor Street. Mara counted the remaining bills on the kitchen table: forty-two dollars, two subway tokens, and a crumpled receipt from Pier 9.
+
+She remembered standing in the dim light of the hallway while that palpable silence hung heavy in the air.
+
+And somehow, that was enough.
+""",
+        encoding="utf-8",
+    )
+
+    return novel_dir
+
+
+def _write_sample_nonfiction_book(root: Path) -> Path:
+    book = root / "essay_book.md"
+    book.write_text(
+        """---
+title: Modern Systems
+---
+
+# Chapter 1: Foundations
+
+In today's fast-paced world, it is important to note that distributed systems stand as a testament to engineering resilience. Moreover, navigating the complexities of modern infrastructure requires a comprehensive, robust, and seamless methodology. It isn't just about hardware—it's about culture.
+
+Crucially, organizations utilize orchestration to facilitate optimization and foster a sense of alignment across multifaceted teams. Furthermore, this paradigm shift serves as a catalyst for transformative innovation.
+
+```python
+# Code blocks must be skipped by the prose analyzer!
+def delve_into_tapestry():
+    return "it is important to note that this is code"
+```
+
+In 2021, our team replaced three legacy message queues with a single partitioned log. Latency at the 99th percentile fell from 420ms to 38ms within two weeks, and pager alerts dropped from nineteen per month to two.
+
+# Chapter 2: Tradeoffs
+
+Here's the thing: scaling is a double-edged sword. Ultimately, unlocking the potential of small teams isn't about tools—it's about ownership. Additionally, leaders must meticulously streamline communication to bridge the gap between strategy and execution.
+""",
+        encoding="utf-8",
+    )
+    return book
+
+
+class TestNovelSmellEngine(unittest.TestCase):
+    def test_fiction_scan_detects_cliches_echoes_and_chapter_closers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            novel_dir = _write_sample_fiction_novel(Path(tmp))
+            ms = parse_manuscript(novel_dir)
+            self.assertEqual(len(ms.chapters), 4)
+            self.assertGreaterEqual(len(ms.scenes), 5)  # ch02 has a *** scene break
+
+            profile = load_profile("fiction")
+            report = analyze_manuscript(ms, profile)
+
+            self.assertGreater(report["summary"]["severe"], 5)
+            self.assertGreater(report["summary"]["lexical_density"], 10.0)
+
+            # Cross-chapter phrase echo ("dim light of the" / "in the dim light") and pet word ("palpable")
+            phrase_list = [e["phrase"] for e in report["cross_chapter_echoes"]["phrases"]]
+            word_list = [e["word"] for e in report["cross_chapter_echoes"]["words"]]
+            self.assertTrue(any("dim light" in p for p in phrase_list), f"Expected dim light echo, got {phrase_list}")
+            self.assertIn("palpable", word_list)
+
+            # Macro chapter-arc closer pattern (4/4 chapters end on a short punchy 1-sentence closer)
+            macro_signals = {w["signal"] for w in report["macro_warnings"]}
+            self.assertIn("repetitive_chapter_closers", macro_signals)
+
+    def test_nonfiction_skips_frontmatter_and_code_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            book = _write_sample_nonfiction_book(Path(tmp))
+            ms = parse_manuscript(book)
+            self.assertEqual(len(ms.chapters), 2)
+
+            # Verify code block text was NOT parsed as a prose paragraph
+            all_text = "\n".join(p.text for p in ms.paragraphs)
+            self.assertNotIn("delve_into_tapestry", all_text)
+            self.assertNotIn("title: Modern Systems", all_text)
+
+            profile = load_profile("nonfiction")
+            report = analyze_manuscript(ms, profile)
+            self.assertGreater(report["summary"]["severe"], 3)
+            self.assertGreater(report["summary"]["structural"], 5)
+
+            # Clean concrete human paragraph should have low priority
+            concrete_para = [p for p in ms.paragraphs if "420ms to 38ms" in p.text][0]
+            self.assertEqual(report["paragraphs"][concrete_para.id]["priority_score"], 0)
+
+    def test_anti_regression_gate_catches_bad_llm_rewrites(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            novel_dir = _write_sample_fiction_novel(Path(tmp))
+            ms = parse_manuscript(novel_dir)
+            profile = load_profile("fiction")
+            report = analyze_manuscript(ms, profile)
+            state = ProjectState(novel_dir)
+            state.save_scan(report)
+
+            target_para = [p for p in ms.paragraphs if "breath she didn't know" in p.text][0]
+            bible = calibrate_voice(ms, report, preserve_terms=["Mara"])
+
+            # Bad rewrite 1: removes breath cliché but injects a brand-new severe tell + echoes 'palpable'
+            bad_res = verify_rewrite(
+                target_para,
+                "A shiver ran down her spine as palpable dread settled over the hall. She hated waiting.",
+                profile,
+                report,
+                voice_bible=bible,
+            )
+            self.assertFalse(bad_res["passed"])
+            self.assertTrue(any("new severe" in f.lower() for f in bad_res["hard_failures"]))
+
+            # Bad rewrite 2: injects banned manuscript echo phrase not present in original
+            clean_para = [p for p in ms.paragraphs if "bought two coffees" in p.text][0]
+            echo_res = verify_rewrite(
+                clean_para,
+                "Outside, Mara bought two coffees and drank hers black in the dim light of the hallway.",
+                profile,
+                report,
+                voice_bible=bible,
+            )
+            self.assertFalse(echo_res["passed"])
+            self.assertTrue(any("echo" in f.lower() for f in echo_res["hard_failures"]))
+
+            # Bad rewrite 3: drops required preserve_term
+            drop_res = verify_rewrite(
+                clean_para,
+                "Outside, she bought two coffees from the corner stand and drank hers black beside a rusted van.",
+                profile,
+                report,
+                voice_bible=bible,
+            )
+            self.assertFalse(drop_res["passed"])
+            self.assertTrue(any("preserve_term" in f for f in drop_res["hard_failures"]))
+
+            # Good surgical rewrite: eliminates tells and dramatically lowers score
+            good_res = verify_rewrite(
+                target_para,
+                "She exhaled through her nose and leaned her shoulder against the cold damp brick. Nobody spoke. Her hands shook as she reached for the latch.",
+                profile,
+                report,
+                voice_bible=bible,
+            )
+            self.assertTrue(good_res["passed"], f"Unexpected failures: {good_res}")
+            self.assertLess(good_res["score_after"], good_res["score_before"])
+            self.assertEqual(good_res["severe_after"], 0)
+
+    def test_full_end_to_end_pipeline_and_incremental_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            novel_dir = _write_sample_fiction_novel(Path(tmp))
+            ms = parse_manuscript(novel_dir)
+            profile = load_profile("fiction")
+            report = analyze_manuscript(ms, profile)
+            state = ProjectState(novel_dir)
+            state.save_scan(report)
+
+            bible = calibrate_voice(ms, report)
+            state.save_voice_bible(bible)
+
+            # Pull token-efficient batch packet
+            packet = build_next_batch(state, ms, max_scenes=2, max_words=1500)
+            self.assertGreater(len(packet["scenes"]), 0)
+            md = format_batch_markdown(packet)
+            self.assertIn("Cross-Chapter Echo Banlist", md)
+            self.assertIn("Voice Bible Targets", md)
+
+            # Submit an LLM audit
+            target_para = [p for p in ms.paragraphs if "breath she didn't know" in p.text][0]
+            audit_res = record_audits(
+                state,
+                {
+                    "scene_ids": [target_para.scene_id],
+                    "audits": [
+                        {
+                            "paragraph_id": target_para.id,
+                            "issues": [
+                                {
+                                    "category": "subtext_overexplained",
+                                    "severity": "high",
+                                    "quote": "heavy with an unspoken understanding",
+                                    "explanation": "Spells out emotion instead of showing action.",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(audit_res["issues_recorded"], 1)
+
+            # Submit verified rewrite
+            rw_res = submit_and_verify_rewrites(
+                state,
+                ms,
+                profile,
+                {
+                    "scene_ids": [target_para.scene_id],
+                    "rewrites": [
+                        {
+                            "paragraph_id": target_para.id,
+                            "original_hash": target_para.content_hash,
+                            "proposed_text": "She exhaled and pressed her palm against the damp railing. Neither of them spoke while the ferry horn echoed across the water. Her fingers shook on the rusted latch.",
+                            "rationale": "Replaced breath/heart/unspoken clichés and dash-pivot antithesis with concrete physical action.",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(rw_res["verified"], 1)
+            self.assertEqual(rw_res["needs_revision"], 0)
+
+            # Diff should show exact change without touching heading
+            diff = generate_unified_diff(state, ms)
+            self.assertIn("-She let out a breath she didn't know she was holding.", diff)
+            self.assertIn("+She exhaled and pressed her palm against the damp railing.", diff)
+
+            # Apply + verify backup + verify untouched headings & density drop
+            apply_res = apply_verified_rewrites(state, ms, dry_run=False, backup=True)
+            self.assertEqual(apply_res["paragraphs_applied"], 1)
+            self.assertEqual(len(apply_res["backups"]), 1)
+            self.assertTrue(Path(apply_res["backups"][0]).exists())
+
+            updated_text = (novel_dir / "ch01.md").read_text(encoding="utf-8")
+            self.assertTrue(updated_text.startswith("# Chapter 1: The Harbor"))
+            self.assertNotIn("breath she didn't know", updated_text)
+            self.assertIn("ferry horn echoed across the water", updated_text)
+
+            # Re-scan confirms severe flags dropped & HTML report renders cleanly
+            ms2 = parse_manuscript(novel_dir)
+            report2 = analyze_manuscript(ms2, profile)
+            self.assertLess(report2["summary"]["severe"], report["summary"]["severe"])
+            html = render_html_report(
+                ms2,
+                report2,
+                audits=state.load_audits(),
+                rewrites=state.load_rewrites(),
+                baseline=state.load_baseline(),
+            )
+            self.assertIn("Prose Review Workbench", html)
+            self.assertIn("Review &amp; Rewrite", html)
+            self.assertIn("Save My Rewrite", html)
+
+    def test_cliche_tautology_and_silly_constructions_detector(self) -> None:
+        sample = (
+            "He smelled like he always smelled, standing in a deafening silence. "
+            "She shrugged her shoulders like something out of a movie, though a turn signal sounds like every other turn signal "
+            "and it happened to actually occur on Tuesday."
+        )
+        hits = detect_cliches_and_silly(sample)
+        ids = {h["rule_id"] for h in hits}
+        self.assertIn("silly_circular_always", ids)
+        self.assertIn("cliche_dead_idiom", ids)
+        self.assertIn("silly_pleonasm", ids)
+        self.assertIn("silly_lazy_comparison", ids)
+        self.assertIn("silly_tautology_noun", ids)
+        self.assertIn("silly_circular_phrase", ids)
+
+    def test_chapter_ending_machine_like_closer_detector(self) -> None:
+        # Foreshadowing + mic-drop
+        h1 = detect_chapter_ending_smells("I didn't know then that this was the last time.", is_chapter_end=True)
+        ids1 = {h["rule_id"] for h in h1}
+        self.assertIn("closer_foreshadowing", ids1)
+        self.assertIn("closer_mic_drop", ids1)
+
+        # Thesis wrap + binary button + fade-out + bookend echo
+        h2 = detect_chapter_ending_smells(
+            "She packed her suitcase and closed the door. That was the difference between leaving rather than staying, and the kettle sat in the dark.",
+            first_para_text="A battered kettle rattled on the back burner while Mara sorted the mail.",
+            is_chapter_end=True,
+        )
+        ids2 = {h["rule_id"] for h in h2}
+        self.assertIn("closer_thesis_wrap", ids2)
+        self.assertIn("closer_binary_button", ids2)
+        self.assertIn("closer_cinematic_fade", ids2)
+        self.assertIn("closer_bookend_echo", ids2)
+
+    def test_fortified_grammar_and_editorial_corpus(self) -> None:
+        sample = (
+            "She could of waited at a apple stand, however, the the bus made a decision to leave "
+            "in order to beat traffic. He was escorted by guards and was handed a receipt by the clerk. "
+            "She started to walk and began to speak at the back of the room by the edge of the table "
+            "near the door of the hall."
+        )
+        hits = detect_grammar_and_craft(sample, profile_name="fiction")
+        ids = {h["rule_id"] for h in hits}
+        self.assertIn("grammar_eggcorn_of", ids)
+        self.assertIn("grammar_article_mismatch", ids)
+        self.assertIn("grammar_comma_splice", ids)
+        self.assertIn("grammar_doubled_word", ids)
+        self.assertIn("craft_verb_murder", ids)
+        self.assertIn("craft_wordy_bloat", ids)
+        self.assertIn("craft_passive_cluster", ids)
+        self.assertIn("craft_hedged_verb_cluster", ids)
+        self.assertIn("craft_prep_chain", ids)
+
+        # Ensure phonetic a/an exceptions do NOT false-positive
+        clean_articles = "She spent an hour at a university with a one-way ticket and an honest guide."
+        art_hits = [h for h in detect_grammar_and_craft(clean_articles) if h["rule_id"] == "grammar_article_mismatch"]
+        self.assertEqual(art_hits, [])
+
+        # Editorial corpus loads and selects deterministic directives for triggered rules
+        corpus = load_editorial_corpus()
+        self.assertGreaterEqual(len(corpus), 20)
+        selected = select_directives_for_batch("fiction", {"grammar_comma_splice", "closer_mic_drop", "silly_circular_always"})
+        sel_ids = {d["id"] for d in selected}
+        self.assertIn("ED-08", sel_ids)
+        self.assertIn("ED-13", sel_ids)
+        self.assertIn("ED-15", sel_ids)
+
+    def test_workbench_custom_rewrite_and_dismiss_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            novel_dir = _write_sample_fiction_novel(Path(tmp))
+            ms = parse_manuscript(novel_dir)
+            profile = load_profile("fiction")
+            report = analyze_manuscript(ms, profile)
+            state = ProjectState(novel_dir)
+            state.save_scan(report)
+
+            p0 = ms.paragraphs[1]
+            p1 = ms.paragraphs[2]
+            imp = import_workbench_decisions(
+                state,
+                ms,
+                profile,
+                {
+                    "decisions": [
+                        {
+                            "paragraph_id": p0.id,
+                            "original_hash": p0.content_hash,
+                            "action": "custom",
+                            "proposed_text": "She exhaled and gripped the cold rail. Nobody moved.",
+                        },
+                        {
+                            "paragraph_id": p1.id,
+                            "original_hash": p1.content_hash,
+                            "action": "dismissed",
+                            "proposed_text": "",
+                        },
+                    ]
+                },
+            )
+            self.assertEqual(imp["custom_rewrites"], 1)
+            self.assertEqual(imp["dismissed"], 1)
+            stored = state.load_rewrites()
+            self.assertEqual(stored[p0.id]["source"], "user")
+            self.assertEqual(stored[p0.id]["status"], "verified")
+            self.assertEqual(stored[p1.id]["status"], "dismissed")
+
+    def test_cli_smoke_and_legacy_lint_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            book = _write_sample_nonfiction_book(Path(tmp))
+            html_out = Path(tmp) / "out.html"
+
+            # New novel_smell.py CLI
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "novel_smell.py"), "scan", str(book), "--profile", "nonfiction", "--html", str(html_out)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Scan complete (nonfiction)", proc.stdout)
+            self.assertTrue(html_out.exists())
+
+            # Status subcommand
+            proc_st = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "novel_smell.py"), "status", str(book), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_st.returncode, 0, proc_st.stderr)
+            st_data = json.loads(proc_st.stdout)
+            self.assertEqual(st_data["profile"], "nonfiction")
+
+            # Legacy lint.py must continue working untouched
+            proc_legacy = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "lint.py"), "--json", str(book)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+            legacy_data = json.loads(proc_legacy.stdout)
+            self.assertGreater(legacy_data["summary"]["severe"], 0)
+
+            # review-one + decide --action custom --apply updates the file cleanly
+            proc_ro = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "novel_smell.py"), "review-one", str(book), "--filter", "all", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ro.returncode, 0, proc_ro.stderr)
+            ro_data = json.loads(proc_ro.stdout)
+            pid = ro_data["item"]["id"]
+
+            proc_dc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "novel_smell.py"),
+                    "decide",
+                    str(book),
+                    "--id",
+                    pid,
+                    "--action",
+                    "custom",
+                    "--text",
+                    "Distributed systems fail in small, ordinary ways long before they hit headlines. Teams keep them running with clear ownership and simple tools.",
+                    "--apply",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_dc.returncode, 0, proc_dc.stderr)
+            dc_data = json.loads(proc_dc.stdout)
+            self.assertEqual(dc_data["applied"]["paragraphs_applied"], 1)
+            self.assertIn("clear ownership and simple tools", book.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
