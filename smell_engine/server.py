@@ -85,6 +85,8 @@ def serve_workbench(target_path: str | Path, port: int = 3132, host: str = "127.
                         profile,
                         scan,
                         voice_bible=state.load_voice_bible(),
+                        manuscript=ms,
+                        allow_new_facts=True,  # Live user edits in UI may intentionally add new facts
                     )
                     self._send_json(200, res)
                     return
@@ -120,12 +122,16 @@ def serve_workbench(target_path: str | Path, port: int = 3132, host: str = "127.
                         return
 
                     proposed = (body.get("proposed_text") or "").strip()
+                    allow_del = (action == "delete") or bool(body.get("allow_delete", False))
                     ver = verify_rewrite(
                         para,
                         proposed,
                         profile,
                         scan,
                         voice_bible=state.load_voice_bible(),
+                        manuscript=ms,
+                        allow_delete=allow_del,
+                        allow_new_facts=(action == "custom"),
                     )
                     rewrites[pid] = {
                         "paragraph_id": pid,

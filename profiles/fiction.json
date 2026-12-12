@@ -111,6 +111,14 @@
       "pattern": "\\bthe kind of\\s+\\w+(?:\\s+\\w+)?\\s+(?:that|who|you|where)\\b",
       "flags": "gi",
       "message": "LLM literary qualifying frame ('the kind of X that...'). Fine once; recurring across chapters flattens specificity."
+    },
+    {
+      "id": "fiction_staccato_negation",
+      "name": "Staccato 'Not X. Y.' Correction",
+      "severity": "structural-soft",
+      "pattern": "(?:\\b(?:It|That|This)\\s+(?:was|is)\\s+not\\s+[a-z][\\w' -]{1,28}\\.\\s+[A-Z]|(?:^|[.!?]\\s+)Not\\s+[a-z][\\w' -]{1,25}\\.\\s+[A-Z])",
+      "flags": "gm",
+      "message": "Period-separated staccato negation ('It was not X. Y.' / 'Not X. Y.'). Strong once; mechanical when repeated across scenes."
     }
   ]
 }

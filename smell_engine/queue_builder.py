@@ -184,17 +184,24 @@ def _select_scene_window(
     selected_context: set[int] = set()
     used_words = 0
 
+    # Always anchor the scene's opening paragraph (idx 0) so physical setting/continuity is never lost
+    if len(scene_para_ids) > 0 and 0 not in selected_targets:
+        selected_context.add(0)
+        used_words += p_map[scene_para_ids[0]].word_count
+
     for idx in flagged_indices:
         pid = scene_para_ids[idx]
         w = p_map[pid].word_count
         if used_words + w > max_words and selected_targets:
             continue
         selected_targets.add(idx)
+        selected_context.discard(idx)
         used_words += w
-        for nb in (idx - 1, idx + 1):
+        # Include ±2 neighboring paragraphs for full physical & conversational continuity
+        for nb in (idx - 2, idx - 1, idx + 1, idx + 2):
             if 0 <= nb < len(scene_para_ids) and nb not in selected_targets and nb not in selected_context:
                 nw = p_map[scene_para_ids[nb]].word_count
-                if used_words + nw <= int(max_words * 1.15):
+                if used_words + nw <= int(max_words * 1.25):
                     selected_context.add(nb)
                     used_words += nw
 
@@ -340,10 +347,12 @@ def build_next_batch(
                     {
                         "paragraph_id": "ch01:s01:p004",
                         "original_hash": "<from passage.content_hash>",
-                        "proposed_text": "<revised paragraph text preserving author voice and facts>",
-                        "rationale": "<brief explanation of what AI/craft tells were removed>",
-                        "rules_applied": ["ED-01", "ED-08"],
+                        "proposed_text": "<revised paragraph text (or '' with allow_delete=true to cut a gratuitous paragraph; use \\n\\n to split an overloaded paragraph)>",
+                        "rationale": "<brief explanation of what AI/craft tells were cut>",
+                        "rules_applied": ["ED-01", "ED-08", "ED-21"],
                         "allow_length_change": False,
+                        "allow_delete": False,
+                        "allow_new_facts": False,
                     }
                 ],
             },

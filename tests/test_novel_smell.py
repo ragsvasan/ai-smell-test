@@ -15,6 +15,7 @@ from smell_engine.cliche_detector import detect_chapter_ending_smells, detect_cl
 from smell_engine.editorial_corpus import load_editorial_corpus, select_directives_for_batch
 from smell_engine.grammar_craft import detect_grammar_and_craft
 from smell_engine.html_report import render_html_report
+from smell_engine.nlp_utils import estimate_dialogue_ratio, lemma, split_sentences
 from smell_engine.parser import parse_manuscript
 from smell_engine.profiles import load_profile
 from smell_engine.queue_builder import build_next_batch, calibrate_voice, format_batch_markdown
@@ -340,17 +341,27 @@ class TestNovelSmellEngine(unittest.TestCase):
         self.assertIn("closer_foreshadowing", ids1)
         self.assertIn("closer_mic_drop", ids1)
 
-        # Thesis wrap + binary button + fade-out + bookend echo
+        # Thesis wrap + binary button + fade-out + rare-motif bookend echo
         h2 = detect_chapter_ending_smells(
-            "She packed her suitcase and closed the door. That was the difference between leaving rather than staying, and the kettle sat in the dark.",
+            "She packed her bag and closed the door. That was the difference between leaving rather than staying, and the brass kettle sat in the dark.",
             first_para_text="A battered kettle rattled on the back burner while Mara sorted the mail.",
             is_chapter_end=True,
+            rare_doc_lemmas={"kettle"},
         )
         ids2 = {h["rule_id"] for h in h2}
         self.assertIn("closer_thesis_wrap", ids2)
         self.assertIn("closer_binary_button", ids2)
         self.assertIn("closer_cinematic_fade", ids2)
         self.assertIn("closer_bookend_echo", ids2)
+
+        # Common words ('while', 'behind', 'walked') must NEVER trigger closer_bookend_echo
+        h_common = detect_chapter_ending_smells(
+            "He walked along the block while the traffic cleared behind him.",
+            first_para_text="While she waited behind the counter, two people walked past.",
+            is_chapter_end=True,
+            rare_doc_lemmas={"lantern"},
+        )
+        self.assertNotIn("closer_bookend_echo", {h["rule_id"] for h in h_common})
 
     def test_fortified_grammar_and_editorial_corpus(self) -> None:
         sample = (
@@ -384,6 +395,97 @@ class TestNovelSmellEngine(unittest.TestCase):
         self.assertIn("ED-08", sel_ids)
         self.assertIn("ED-13", sel_ids)
         self.assertIn("ED-15", sel_ids)
+        self.assertIn("ED-21", sel_ids)
+
+    def test_v21_nlp_hollow_anti_invention_and_delete_split(self) -> None:
+        # 1. Abbreviation-safe sentence splitter & irregular lemmatizer
+        sents = split_sentences("Mr. Patel met Dr. Lin outside St. Anthony's at 4.25 p.m... Nobody blinked. She left.")
+        self.assertEqual(len(sents), 3, f"Got {sents}")
+        self.assertEqual(lemma("felt"), lemma("feels"))
+        self.assertEqual(lemma("went"), lemma("goes"))
+        self.assertEqual(lemma("morning"), "morning")
+        self.assertEqual(lemma("ceiling"), "ceiling")
+        self.assertGreater(estimate_dialogue_ratio("You'd better believe it, I told her. Stay away, she said."), 0.4)
+
+        # 2. Hollow assertions, restatements, and any-other comparison tautologies
+        hollow_txt = (
+            "Then she picked it up, and she knew as she picked it up that she was picking it up. "
+            "Inside, the radiators were doing what prewar radiators do. "
+            "A turn signal sounds like any other turn signal. "
+            "There was nothing for a second, and then everything at once."
+        )
+        h_ids = {h["rule_id"] for h in detect_cliches_and_silly(hollow_txt, profile_name="fiction")}
+        self.assertIn("silly_hollow_knowing", h_ids)
+        self.assertIn("silly_restatement_tautology", h_ids)
+        self.assertIn("silly_tautology_noun", h_ids)
+        self.assertIn("silly_scale_flip", h_ids)
+
+        # 3. Anti-invention guard blocks hallucinated props/seasons/times + unresolved defect guard + DELETE & SPLIT
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "bike_scene.md"
+            doc.write_text(
+                "# Chapter 1\n\n"
+                "Back on the bike path, I stopped at a red light and opened an old photo folder on my phone.\n\n"
+                "A turn signal sounds like every other turn signal, or why one memory wouldn't come forward without dragging the other one up behind it.\n\n"
+                "I did not call anyone that night to tell them about it.\n",
+                encoding="utf-8",
+            )
+            ms = parse_manuscript(doc)
+            prof = load_profile("fiction")
+            rep = analyze_manuscript(ms, prof)
+            state = ProjectState(doc)
+            state.save_scan(rep)
+
+            p_mid = ms.paragraphs[1]
+            p_end = ms.paragraphs[2]
+
+            # Hallucinated 'passenger seat' + 'twice' + 'autumn' must FAIL
+            inv_res = verify_rewrite(
+                p_mid,
+                "I dropped the phone onto the passenger seat twice that autumn.",
+                prof,
+                rep,
+                manuscript=ms,
+            )
+            self.assertFalse(inv_res["passed"])
+            self.assertTrue(any("invented" in f.lower() for f in inv_res["hard_failures"]), inv_res)
+
+            # Unresolved tautology ('every other' -> 'any other') must FAIL
+            unres = verify_rewrite(
+                p_mid,
+                "A turn signal sounds like any other turn signal.",
+                prof,
+                rep,
+                manuscript=ms,
+            )
+            self.assertFalse(unres["passed"])
+            self.assertTrue(any("unresolved" in f.lower() for f in unres["hard_failures"]), unres)
+
+            # First-class DELETE of gratuitous 1-sentence mic-drop closer + hash remapping on remaining paragraphs
+            sub = submit_and_verify_rewrites(
+                state,
+                ms,
+                prof,
+                {
+                    "scene_ids": [p_end.scene_id],
+                    "rewrites": [
+                        {
+                            "paragraph_id": p_end.id,
+                            "original_hash": p_end.content_hash,
+                            "proposed_text": "",
+                            "allow_delete": True,
+                            "rationale": "Cut standalone mic-drop line.",
+                            "rules_applied": ["ED-08"],
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(sub["verified"], 1, sub)
+            apply_res = apply_verified_rewrites(state, ms, dry_run=False, backup=False)
+            self.assertEqual(apply_res["paragraphs_applied"], 1)
+            after_txt = doc.read_text(encoding="utf-8")
+            self.assertNotIn("did not call anyone", after_txt)
+            self.assertNotIn("\n\n\n", after_txt)
 
     def test_workbench_custom_rewrite_and_dismiss_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

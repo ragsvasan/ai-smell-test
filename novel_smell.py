@@ -91,7 +91,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     manuscript = parse_manuscript(args.path)
     custom = Path(args.custom_rules) if args.custom_rules else None
     profile = load_profile(args.profile, custom_rules_path=custom)
-    report = analyze_manuscript(manuscript, profile)
+    report = analyze_manuscript(manuscript, profile, include_soft=args.soft)
     state = ProjectState(args.path)
     queue = state.save_scan(report)
 
@@ -221,9 +221,10 @@ def _read_json_input(path_arg: str) -> dict[str, Any]:
 
 
 def cmd_submit_audit(args: argparse.Namespace) -> int:
+    manuscript = parse_manuscript(args.path)
     state = ProjectState(args.path)
     payload = _read_json_input(args.input)
-    res = record_audits(state, payload)
+    res = record_audits(state, payload, manuscript=manuscript)
     print(json.dumps(res, indent=2))
     return 0
 
@@ -424,12 +425,19 @@ def cmd_decide(args: argparse.Namespace) -> int:
         print(json.dumps({"paragraph_id": args.id, "status": "dismissed"}, indent=2))
         return 0
 
-    if args.action == "accept":
+    if args.action == "delete":
+        proposed = ""
+        allow_del = True
+        source = "user"
+        rationale = "Author deleted paragraph"
+        rules_applied = ["ED-08"]
+    elif args.action == "accept":
         existing = rewrites.get(args.id)
-        if not existing or not existing.get("proposed_text"):
+        if not existing or (not existing.get("proposed_text") and not existing.get("allow_delete")):
             print(f"No suggested rewrite found for {args.id}. Use --action custom --text ...", file=sys.stderr)
             return 1
         proposed = existing["proposed_text"]
+        allow_del = bool(existing.get("allow_delete", False))
         source = existing.get("source", "llm")
         rationale = existing.get("rationale", "")
         rules_applied = existing.get("rules_applied", [])
@@ -438,11 +446,21 @@ def cmd_decide(args: argparse.Namespace) -> int:
             print("--text is required for --action custom", file=sys.stderr)
             return 1
         proposed = args.text.strip()
+        allow_del = False
         source = "user"
         rationale = "Author custom rewrite"
         rules_applied = []
 
-    ver = verify_rewrite(para, proposed, profile, scan, voice_bible=state.load_voice_bible())
+    ver = verify_rewrite(
+        para,
+        proposed,
+        profile,
+        scan,
+        voice_bible=state.load_voice_bible(),
+        manuscript=manuscript,
+        allow_delete=allow_del,
+        allow_new_facts=(args.action == "custom"),
+    )
     rewrites[args.id] = {
         "paragraph_id": args.id,
         "scene_id": para.scene_id,
@@ -450,6 +468,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
         "original_hash": para.content_hash,
         "original_text": para.text,
         "proposed_text": proposed,
+        "allow_delete": allow_del,
         "rationale": rationale,
         "rules_applied": rules_applied,
         "source": source,
@@ -522,6 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("path", help="Manuscript file (.md/.txt) or folder of chapter files")
     p_scan.add_argument("--profile", choices=["fiction", "nonfiction", "hybrid"], default="hybrid")
     p_scan.add_argument("--custom-rules", help="Optional path to extra JSON rules file")
+    p_scan.add_argument("--soft", action="store_true", help="Include noisy soft signals (e.g. close-range stem repetition)")
     p_scan.add_argument("--html", help="Write interactive HTML heatmap report to this path")
     p_scan.add_argument("--json", action="store_true", help="Output full scan report JSON")
     p_scan.set_defaults(func=cmd_scan)
@@ -605,7 +625,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc = sub.add_parser("decide", help="Accept, replace with your own text, or keep ONE passage (optionally --apply immediately)")
     p_dc.add_argument("path", help="Manuscript path")
     p_dc.add_argument("--id", required=True, help="Paragraph ID (e.g. ch08:s02:p004)")
-    p_dc.add_argument("--action", choices=["accept", "custom", "keep"], required=True)
+    p_dc.add_argument("--action", choices=["accept", "custom", "delete", "keep"], required=True)
     p_dc.add_argument("--text", help="Your custom rewrite text (required for --action custom)")
     p_dc.add_argument("--apply", action="store_true", help="Write this single change straight into the manuscript file with backup")
     p_dc.add_argument("--no-backup", action="store_true")

@@ -75,12 +75,12 @@
     {
       "id": "ED-08",
       "domain": "fiction",
-      "title": "Kill Machine-Like 'Too Clean' Chapter Endings",
-      "triggers": ["closer_foreshadowing", "closer_thesis_wrap", "closer_binary_button", "closer_cinematic_fade", "closer_mic_drop", "closer_bookend_echo", "fiction_tidy_epiphany"],
-      "rule": "Never end a chapter on a detached mic-drop line, knowing hindsight foreshadowing ('I didn't know then'), an explanatory thesis wrap, a neat coin-in-pocket metaphor, or a cinematic lights-out fade. End one beat earlier on live action, ordinary motion, or an unresolved detail.",
-      "bad_example": "I did not call anyone that night to tell them about it.",
-      "good_example": "Back at the hotel I emptied my jacket onto the nightstand — room key, boarding pass stub, her card — set my alarm for six, and went to bed.",
-      "anti_pattern": "Never replace one neat epigrammatic closer with a different poetic summary sentence."
+      "title": "Kill Machine-Like Chapter Endings — CUT FIRST, NEVER INVENT",
+      "triggers": ["closer_foreshadowing", "closer_thesis_wrap", "closer_ironic_disclaimer", "closer_binary_button", "closer_cinematic_fade", "closer_mic_drop", "closer_bookend_echo", "fiction_tidy_epiphany"],
+      "rule": "Fix 'too clean' chapter/scene closers by CUTTING the trailing summary, metaphor, foreshadowing wink, or self-explaining clause so the chapter ends one beat earlier on the author's OWN existing image. If a standalone 1-sentence closer is gratuitous, delete it (`proposed_text: \"\", allow_delete: true`); if its stark understatement is genuinely earned, leave it untouched. NEVER invent new props, vehicles, rooms, clock times, or actions to pad a closer.",
+      "bad_example": "What I couldn't have told you, stopped at the red light on the bike path, was the first morning I'd ever called her that, or why the one memory wouldn't come forward without dragging the other one up behind it.",
+      "good_example": "What I couldn't have told you, stopped there with the light still red and cars sliding past on my left, was the first morning I'd ever called her that.",
+      "anti_pattern": "NEVER invent a car passenger seat, hotel nightstand, coffee pot, staircase, or alarm clock not already in the scene."
     },
     {
       "id": "ED-09",
@@ -201,6 +201,26 @@
       "bad_example": "Organizations utilize comprehensive methodologies to foster a culture of transformative optimization.",
       "good_example": "Our team replaced three legacy queues with one partitioned log, cutting p99 latency from 420ms to 38ms.",
       "anti_pattern": "Never fabricate statistics or examples; tighten what the author actually stated."
+    },
+    {
+      "id": "ED-21",
+      "domain": "universal",
+      "title": "Strict Anti-Invention & Continuity Fidelity Law",
+      "triggers": ["always"],
+      "rule": "Zero hallucinated facts: NEVER introduce a proper noun, number, clock time ('nine o'clock', 'six a.m.'), calendar season ('that autumn'), frequency ('twice'), or physical setting/vehicle prop ('passenger seat', 'parking garage', 'downstairs', 'nightstand') that does not already exist in the scene. Cut and rearrange ONLY the author's existing material.",
+      "bad_example": "Replacing 'None of it was ever told to Suma, or to the therapist' with 'the therapist I saw twice that autumn... by nine o'clock I was at my desk.'",
+      "good_example": "None of it ever came up with Suma, or with the therapist.",
+      "anti_pattern": "When a sentence loses filler words, let it get shorter — never invent concrete-sounding scenery to restore word count."
+    },
+    {
+      "id": "ED-22",
+      "domain": "universal",
+      "title": "Eliminate Staccato 'Not X. Y.' & Hollow Knowing Assertions",
+      "triggers": ["fiction_staccato_negation", "silly_hollow_knowing", "silly_restatement_tautology", "silly_scale_flip", "silly_frame_break"],
+      "rule": "Collapse period-separated staccato negations ('It was not restraint. I had watched...'), delete hollow knowing clauses ('knew as she picked it up that she was picking it up'), and replace 'doing what X does' restatements with the actual physical behavior.",
+      "bad_example": "Then she picked it up, and she knew as she picked it up that she was picking it up.",
+      "good_example": "Then she picked it up.",
+      "anti_pattern": "Do not replace 'doing what radiators do' with 'making its usual familiar sound' — name the knock or hiss, or cut it."
     }
   ]
 }

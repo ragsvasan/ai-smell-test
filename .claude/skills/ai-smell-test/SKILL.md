@@ -23,7 +23,7 @@ Stop when done with `/Users/rags/ai-smell-test/stop-review.sh`.
 ### Mode C: Step-by-Step One-at-a-Time Review Directly in Chat (Claude Code / Antigravity)
 When the user asks to de-AI a novel, chapter, or document and review **one passage at a time**:
 
-1. **Full Static Scan** (catches AI-ness, machine-like chapter endings, clichés, tautologies like *"he smelled like he always smelled"*, grammar/usage bugs, sticky sentences, and cross-chapter echoes at 0 LLM token cost):
+1. **Full Static Scan** (catches AI-ness, modern literary-LLM tells, machine-like chapter endings, clichés, tautologies/hollow knowing assertions, grammar/usage bugs, voice-outlier scenes, and idiom-filtered cross-chapter echoes at 0 LLM token cost; add `--soft` only if you want soft same-sentence stem-echo checks):
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py scan <path> --profile <fiction|nonfiction|hybrid>
    ```
@@ -35,7 +35,8 @@ When the user asks to de-AI a novel, chapter, or document and review **one passa
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py next-batch <path> --scenes 2 --max-words 2500 --format md
    ```
-   - Follow EVERY **Mandatory Editorial Rules Corpus (`ED-01`..`ED-20`)** directive injected into the packet (see `/Users/rags/ai-smell-test/editorial_corpus.json` or `novel_smell.py rules`).
+   - Follow EVERY **Mandatory Editorial Rules Corpus (`ED-01`..`ED-22`)** directive injected into the packet (see `/Users/rags/ai-smell-test/editorial_corpus.json` or `novel_smell.py rules`).
+   - **Cut First, Never Invent (`ED-21`)**: Never introduce new props, scenery, clock times, frequencies, or numbers absent from the scene. Prefer cutting redundant summary tails (or deleting pure-summary paragraphs with `"proposed_text": "", "allow_delete": true`, or splitting dense paragraphs with `\n\n`).
    - Draft surgical, voice-faithful rewrites and cite `rules_applied: ["ED-XX", ...]`.
 4. **Verify Through the Anti-Regression Gate**:
    ```bash
@@ -60,6 +61,10 @@ When the user asks to de-AI a novel, chapter, or document and review **one passa
    - User's custom rewrite (verified + patched straight to disk):
      ```bash
      python3 /Users/rags/ai-smell-test/novel_smell.py decide <path> --id <pid> --action custom --text "..." --apply
+     ```
+   - Delete pure-summary paragraph cleanly:
+     ```bash
+     python3 /Users/rags/ai-smell-test/novel_smell.py decide <path> --id <pid> --action delete --apply
      ```
    - Keep original:
      ```bash

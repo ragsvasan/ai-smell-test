@@ -7,9 +7,12 @@ source files without disturbing headings, frontmatter, code blocks, or dividers.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .nlp_utils import estimate_dialogue_ratio
 
 CHAPTER_HEADING_RE = re.compile(
     r"^(?:#{1,2}\s+.+|(?:chapter|part|book|prologue|epilogue|interlude|act)\b[^\n]{0,90})$",
@@ -111,14 +114,46 @@ def _dialogue_ratio(text: str) -> float:
 
 
 def discover_files(target: Path) -> list[Path]:
-    """Discover readable .md/.txt manuscript files in natural chapter order."""
+    """Discover readable .md/.txt manuscript files in natural chapter/reading order.
+
+    First-class support for structured novel workspaces: if `target` contains
+    `notes/presented-order.json` + `drafts/` (or `manuscript/*.md`), automatically
+    resolves canonical source files in true reading order instead of mixing notes,
+    character sheets, and compiled `full-manuscript.md`.
+    """
     if target.is_file():
         return [target]
     if not target.is_dir():
         raise FileNotFoundError(f"Manuscript path not found: {target}")
 
+    # Structured novel project directory support (e.g. ~/novel/novel1)
+    pres_order = target / "notes" / "presented-order.json"
+    drafts_dir = target / "drafts"
+    if pres_order.exists() and drafts_dir.is_dir():
+        try:
+            pdata = json.loads(pres_order.read_text(encoding="utf-8"))
+            entries = pdata if isinstance(pdata, list) else pdata.get("scenes", pdata.get("order", []))
+            ordered_files: list[Path] = []
+            seen_paths: set[Path] = set()
+            for entry in entries:
+                fname = entry if isinstance(entry, str) else (entry.get("file") or entry.get("draft") or entry.get("path") or "")
+                if not fname:
+                    continue
+                cand = (target / fname) if (target / fname).exists() else (drafts_dir / Path(fname).name)
+                if cand.is_file() and cand not in seen_paths:
+                    ordered_files.append(cand)
+                    seen_paths.add(cand)
+            if ordered_files:
+                return ordered_files
+        except Exception:
+            pass
+
     found: list[Path] = []
-    skip_dirs = {"_to_delete", "parked", "archive", "archived", "backup", "backups", "node_modules", "__pycache__"}
+    skip_dirs = {
+        "_to_delete", "parked", "archive", "archived", "backup", "backups",
+        "node_modules", "__pycache__", "notes", "characters", "outline", "pitch",
+        "data", "panel-excerpts", "panel-out", "panel-send", "fidelity-packets", "fidelity-out",
+    }
     for p in target.rglob("*"):
         if not p.is_file():
             continue
@@ -347,7 +382,7 @@ def parse_manuscript(target: str | Path) -> Manuscript:
                     text=content,
                     word_count=wc,
                     content_hash=_sha256(content),
-                    is_dialogue_heavy=_dialogue_ratio(content) >= 0.45,
+                    is_dialogue_heavy=estimate_dialogue_ratio(content) >= 0.45,
                 )
                 current_scene.paragraphs.append(para)
 

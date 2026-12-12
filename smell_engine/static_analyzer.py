@@ -18,16 +18,21 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from collections import Counter, defaultdict
 from typing import Any
 
 from .cliche_detector import detect_chapter_ending_smells, detect_cliches_and_silly
 from .grammar_craft import detect_grammar_and_craft
+from .nlp_utils import estimate_dialogue_ratio, lemma, split_sentences
 from .parser import Chapter, Manuscript, Paragraph, Scene
 from .profiles import LoadedProfile
 
-SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])(?:[\"”’'\)\]]+)?\s+(?=[A-Z\"“‘'\(])")
 WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+CONTRACTION_RE = re.compile(
+    r"\b\w+n['’]t\b|\b(?:I|you|we|they|he|she|it|that|there|who|what)['’](?:re|ve|ll|d|s|m)\b",
+    re.IGNORECASE,
+)
 EM_DASH_RE = re.compile(r"—|--")
 TRICOLON_RE = re.compile(
     r"\b([a-z]+(?:\s+[a-z]+){0,2}),\s+([a-z]+(?:\s+[a-z]+){0,2}),?\s+(?:and|or)\s+([a-z]+(?:\s+[a-z]+){0,2})\b",
@@ -117,17 +122,6 @@ LLM_PET_WORDS = {
 }
 
 
-def split_sentences(text: str) -> list[str]:
-    clean = re.sub(r"\s+", " ", text.strip())
-    if not clean:
-        return []
-    parts = [s.strip() for s in SENTENCE_SPLIT_RE.split(clean) if s.strip()]
-    # Fallback when sentence capitalization doesn't match regex
-    if len(parts) <= 1 and len(clean.split()) > 25:
-        parts = [s.strip() for s in re.split(r"[.!?]+", clean) if s.strip()]
-    return parts
-
-
 def _std_dev(values: list[int | float]) -> float:
     if not values:
         return 0.0
@@ -135,9 +129,24 @@ def _std_dev(values: list[int | float]) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
 
 
+# Ordinary English temporal/spatial/quantifier idioms that are NOT AI phrase echoes
+ORDINARY_IDIOM_RE = re.compile(
+    r"^(?:"
+    r"(?:for\s+)?the\s+(?:first|second|third|last|next|same|other|only|rest\s+of)\s+(?:time|day|night|week|month|year|morning|evening|way|side|part|room|house)|"
+    r"(?:a|the)\s+(?:few|couple\s+of|long|short|little)\s+(?:minutes|seconds|hours|days|weeks|months|years|times|steps|blocks|miles|feet|inches|words|moments|while)|"
+    r"(?:at|by|in|on|for|from|until|after|before)\s+the\s+(?:same\s+time|end\s+of|middle\s+of|back\s+of|front\s+of|top\s+of|bottom\s+of|side\s+of|edge\s+of|rest\s+of|time|morning|afternoon|evening|night)|"
+    r"the\s+rest\s+of\s+the(?:\s+\w+)?|"
+    r"(?:one|some|most|all|none|any|each|both|half)\s+of\s+(?:the|them|us|it)\b.*|"
+    r"(?:out|back)\s+(?:of|to|in|into|from)\s+the\s+\w+"
+    r")$",
+    re.IGNORECASE,
+)
+
+
 def analyze_paragraph(
     para: Paragraph,
     profile: LoadedProfile,
+    include_soft: bool = False,
 ) -> dict[str, Any]:
     """Run rule, corpus, and local stylometric checks on a single paragraph."""
     text = para.text
@@ -165,7 +174,7 @@ def analyze_paragraph(
             occupied.append((start, end))
 
     # 2. Cliché, tautology, pleonasm, and silly-construction checks
-    for hit in detect_cliches_and_silly(text):
+    for hit in detect_cliches_and_silly(text, profile_name=profile.name, include_soft=include_soft):
         start, end = hit["start"], hit["end"]
         if any(s < end and e > start for s, e in occupied):
             continue
@@ -409,6 +418,8 @@ def _detect_cross_chapter_echoes(
                     if len(content_tokens) < 2:
                         continue
                     phrase = " ".join(gram)
+                    if ORDINARY_IDIOM_RE.match(phrase):
+                        continue
                     ngram_counts[phrase] += 1
                     ngram_chapters[phrase].add(ch.id)
                     if phrase not in seen_ngrams_in_para:
@@ -484,12 +495,11 @@ def _analyze_dialogue_and_voices(manuscript: Manuscript, profile: LoadedProfile)
     tag_verbs: Counter[str] = Counter()
     speaker_sent_lens: dict[str, list[int]] = defaultdict(list)
     speaker_vocab: dict[str, Counter[str]] = defaultdict(Counter)
-    dialogue_words = 0
+    dialogue_words = 0.0
 
     for para in manuscript.paragraphs:
+        dialogue_words += para.word_count * estimate_dialogue_ratio(para.text)
         quotes = DIALOGUE_SPAN_RE.findall(para.text)
-        for q in quotes:
-            dialogue_words += len(q.split())
 
         for m in DIALOGUE_TAG_RE.finditer(para.text):
             total_tags += 1
@@ -618,14 +628,91 @@ def _rolling_scene_burstiness(scene: Scene, threshold: float) -> tuple[bool, flo
     return min_std < threshold, min_std
 
 
+def _compute_rare_doc_lemmas(manuscript: Manuscript) -> set[str]:
+    """Find genuinely rare, distinctive content lemmas (2..8 occurrences book-wide) for motif checks."""
+    counts: Counter[str] = Counter()
+    for p in manuscript.paragraphs:
+        for tok in WORD_RE.findall(p.text):
+            if len(tok) < 6 or tok[0].isupper() or tok.lower().endswith("ly"):
+                continue
+            low = tok.lower()
+            if low in STOPWORDS:
+                continue
+            lem = lemma(low)
+            if len(lem) >= 5 and lem not in STOPWORDS:
+                counts[lem] += 1
+    max_occ = max(4, min(10, manuscript.word_count // 8000 + 3))
+    return {lem for lem, cnt in counts.items() if 2 <= cnt <= max_occ}
+
+
+def _detect_voice_outliers(manuscript: Manuscript) -> dict[str, Any]:
+    """Compare each scene (>=250w) against the BOOK'S OWN median voice fingerprint.
+
+    Catches unedited LLM-generated scenes dropped into a human manuscript (e.g. a
+    scene where contraction rate suddenly drops >65% below the book's own median,
+    or sentence-length variance collapses far below neighboring scenes).
+    """
+    scene_stats: list[dict[str, Any]] = []
+    for sc in manuscript.scenes:
+        wc = sc.word_count
+        if wc < 250:
+            continue
+        full_txt = "\n".join(p.text for p in sc.paragraphs)
+        contr = len(CONTRACTION_RE.findall(full_txt))
+        contr_rate = round(contr / wc * 1000, 1)
+        sent_lens = [len(s.split()) for p in sc.paragraphs for s in split_sentences(p.text) if s.split()]
+        s_std = round(_std_dev(sent_lens), 2) if len(sent_lens) >= 5 else 0.0
+        scene_stats.append({
+            "scene_id": sc.id,
+            "chapter_id": sc.chapter_id,
+            "word_count": wc,
+            "contraction_per_1000w": contr_rate,
+            "sentence_std_dev": s_std,
+        })
+
+    if len(scene_stats) < 5:
+        return {"median_contraction_per_1000w": None, "median_sentence_std_dev": None, "outliers": []}
+
+    med_contr = round(statistics.median(s["contraction_per_1000w"] for s in scene_stats), 1)
+    stds = [s["sentence_std_dev"] for s in scene_stats if s["sentence_std_dev"] > 0]
+    med_std = round(statistics.median(stds), 2) if stds else 0.0
+
+    outliers: list[dict[str, Any]] = []
+    for s in scene_stats:
+        reasons: list[str] = []
+        if med_contr >= 10.0 and s["contraction_per_1000w"] <= med_contr * 0.32:
+            reasons.append(
+                f"contraction rate dropped to {s['contraction_per_1000w']}/1k (book median {med_contr}/1k)"
+            )
+        if med_std >= 5.0 and 0 < s["sentence_std_dev"] <= med_std * 0.48:
+            reasons.append(
+                f"sentence-length σ collapsed to {s['sentence_std_dev']} (book median {med_std})"
+            )
+        if reasons:
+            outliers.append({
+                "scene_id": s["scene_id"],
+                "chapter_id": s["chapter_id"],
+                "word_count": s["word_count"],
+                "reasons": reasons,
+            })
+
+    return {
+        "median_contraction_per_1000w": med_contr,
+        "median_sentence_std_dev": med_std,
+        "scenes_evaluated": len(scene_stats),
+        "outliers": outliers,
+    }
+
+
 def analyze_manuscript(
     manuscript: Manuscript,
     profile: LoadedProfile,
+    include_soft: bool = False,
 ) -> dict[str, Any]:
     """Full manuscript-scale static forensics report."""
     para_results: dict[str, dict[str, Any]] = {}
     for para in manuscript.paragraphs:
-        para_results[para.id] = analyze_paragraph(para, profile)
+        para_results[para.id] = analyze_paragraph(para, profile, include_soft=include_soft)
 
     # Cross-chapter echoes
     phrase_echoes, word_echoes, para_echo_map = _detect_cross_chapter_echoes(manuscript, profile)
@@ -635,6 +722,9 @@ def analyze_manuscript(
             para_results[pid]["priority_score"] = min(
                 100, para_results[pid]["priority_score"] + min(18, len(labels) * 6)
             )
+
+    # Rare motif lemmas for zero-noise chapter bookend detection
+    rare_doc_lemmas = _compute_rare_doc_lemmas(manuscript)
 
     # Machine-like chapter & scene ending ("too clean closer") analysis
     chapters_with_closer_flags = 0
@@ -653,6 +743,7 @@ def analyze_manuscript(
                 last_p.text,
                 first_para_text=first_text if is_ch_end else "",
                 is_chapter_end=is_ch_end,
+                rare_doc_lemmas=rare_doc_lemmas if is_ch_end else None,
             )
             if not closer_hits:
                 continue
@@ -854,6 +945,22 @@ def analyze_manuscript(
             ),
         })
 
+    voice_outliers = _detect_voice_outliers(manuscript)
+    outlier_scene_ids = {o["scene_id"] for o in voice_outliers.get("outliers", [])}
+    for sc_sum in scene_summaries:
+        if sc_sum["scene_id"] in outlier_scene_ids:
+            sc_sum["voice_outlier"] = True
+            sc_sum["priority_score"] = min(100, sc_sum["priority_score"] + 15)
+    if voice_outliers.get("outliers"):
+        sample_ids = ", ".join(o["scene_id"] for o in voice_outliers["outliers"][:5])
+        macro_warnings.append({
+            "signal": "voice_outlier_scenes",
+            "detail": (
+                f"{len(voice_outliers['outliers'])} scene(s) deviate sharply from this book's own median voice "
+                f"(contraction/rhythm drop: {sample_ids})."
+            ),
+        })
+
     dialogue_report = _analyze_dialogue_and_voices(manuscript, profile)
     if dialogue_report["adverb_tag_warning"]:
         macro_warnings.append({
@@ -914,6 +1021,7 @@ def analyze_manuscript(
             "top_rules": [{"rule": k, "count": v} for k, v in rule_counts.most_common(15)],
         },
         "macro_warnings": macro_warnings,
+        "voice_outliers": voice_outliers,
         "dialogue_analysis": dialogue_report,
         "cross_chapter_echoes": {
             "phrases": phrase_echoes,

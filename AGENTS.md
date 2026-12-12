@@ -6,8 +6,8 @@ This file enables **Antigravity**, **Claude Code**, or any coding agent to run t
 
 Never dump a 100k-word novel into a single LLM prompt. Instead:
 1. **Static scripts (`novel_smell.py`)** scan the entire manuscript locally in <1s, finding lexical rules, Kobak corpus clusters, rhythm flatness, em-dash/antithesis/tricolon abuse, dialogue voice homogenization, AND **cross-chapter echo loops** (phrases/pet words repeated across chapters).
-2. **You (the active LLM session)** only receive tight, prioritized 1,500–2,500 word Review Packets (`next-batch`) containing flagged passages + ±1 context paragraph + the author's Voice Bible + the Cross-Chapter Echo Banlist.
-3. **Every rewrite you propose passes through `submit-rewrites` (Anti-Regression Gate)** — which re-lints your output automatically and rejects any rewrite that accidentally injects a new AI tell, introduces a banned echo word, or drops a preserved term!
+2. **You (the active LLM session)** only receive tight, prioritized 1,500–2,500 word Review Packets (`next-batch`) containing flagged passages + ±2 context paragraphs + the scene's opening paragraph anchor + the author's Voice Bible + the Cross-Chapter Echo Banlist.
+3. **Every rewrite you propose passes through `submit-rewrites` (Anti-Regression & Anti-Invention Gate)** — which re-lints your output automatically and rejects any rewrite that leaves the target severe/structural defect unresolved, invents props/times/numbers/entities absent from the scene (`ED-21`), injects a new AI tell or machine-like chapter closer, introduces a banned echo word, or drops a preserved term!
 
 ---
 
@@ -16,9 +16,9 @@ Never dump a 100k-word novel into a single LLM prompt. Instead:
 ### 1. Scan the Manuscript
 Pick the right profile (`fiction`, `nonfiction`, or `hybrid`):
 ```bash
-python3 novel_smell.py scan <path-to-file-or-chapter-dir> --profile <fiction|nonfiction|hybrid>
+python3 novel_smell.py scan <path-to-file-or-chapter-dir> --profile <fiction|nonfiction|hybrid> [--soft]
 ```
-Share the executive summary with the user: lexical density, top macro warnings, worst chapters, and cross-chapter echo loops.
+Share the executive summary with the user: lexical density, chapter-ending tells, clichés/tautologies, voice-outlier scenes, and cross-chapter echo loops. (`--soft` optionally enables high-recall soft stem-echo signals.)
 
 ### 2. Calibrate the Author's Voice Bible (Recommended Once Per Book)
 ```bash
@@ -36,8 +36,9 @@ For every scene in the packet:
    - *Fiction*: subtext over-explaining, tidy chapter/scene epiphanies, homogenized character voices, sanitized/therapy-speak conflict, generic sensory clichés, flat pacing.
    - *Non-fiction*: throat-clearing, manufactured binary contrasts, abstract Latinate inflation, performative hedging, symmetrical 3-beat padding, mic-drop closers.
 2. **Surgical Voice-Preserving Rewrites (Deterministic Corpus-Driven)**:
-   - Follow every **Mandatory Editorial Rules Corpus (`ED-XX`)** directive included in the packet (and inspect all rules via `novel_smell.py rules` / `editorial_corpus.json`).
-   - Cite the exact rule IDs applied in `rules_applied` (e.g., `["ED-01", "ED-08", "ED-16"]`) on every rewrite.
+   - Follow every **Mandatory Editorial Rules Corpus (`ED-01`..`ED-22`)** directive included in the packet (and inspect all rules via `novel_smell.py rules` / `editorial_corpus.json`).
+   - **Cut First, Never Invent (`ED-21`)**: When fixing a chapter closer (`ED-08`), hollow knowing assertion (`ED-22`), or summary tail, **cut** the redundant clause/sentence (or delete a pure-summary paragraph with `"proposed_text": "", "allow_delete": true`) instead of inventing new scenery, props, clock times, frequencies, or numbers. Never introduce concrete nouns or numbers absent from the scene!
+   - Cite the exact rule IDs applied in `rules_applied` (e.g., `["ED-08", "ED-21"]`) on every rewrite.
    - Rewrite `[TARGET]` paragraphs (plus any `[CONTEXT ONLY]` paragraph where your deep audit found a glaring subtle AI tell).
    - Obey the **Voice Bible** and **Cross-Chapter Echo Banlist**.
    - **Never** substitute one LLM tell for another (watch out for `"It wasn't X—it was Y"`, em-dash sprawl, tricolons, and Kobak words!).
@@ -61,6 +62,8 @@ Wait for the user's decision (`accept`, their own custom rewrite, or `keep origi
 python3 novel_smell.py decide <path> --id <pid> --action accept --apply
 # or custom rewrite:
 python3 novel_smell.py decide <path> --id <pid> --action custom --text "..." --apply
+# or delete a pure-summary paragraph cleanly:
+python3 novel_smell.py decide <path> --id <pid> --action delete --apply
 # or keep original:
 python3 novel_smell.py decide <path> --id <pid> --action keep
 ```

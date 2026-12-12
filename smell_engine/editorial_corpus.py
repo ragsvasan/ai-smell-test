@@ -67,7 +67,7 @@ def select_directives_for_batch(
         allowed_domains.update({"fiction", "nonfiction"})
 
     selected: list[dict[str, Any]] = []
-    core_always = {"ED-01", "ED-02", "ED-07"}
+    core_always = {"ED-01", "ED-02", "ED-07", "ED-21"}
     if profile_name in {"fiction", "hybrid"}:
         core_always.update({"ED-08", "ED-09"})
     if profile_name in {"nonfiction", "hybrid"}:

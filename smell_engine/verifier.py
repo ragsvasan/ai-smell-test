@@ -1,8 +1,17 @@
-"""Anti-regression verification gate and safe offset-preserving patch applier.
+"""Anti-regression & anti-invention verification gate + offset-safe patch applier.
 
-Solves the #1 failure mode of LLM-assisted prose revision: an LLM removing one
-AI cliché while silently introducing another ('It wasn't X—it was Y', em-dash
-bloat, cross-chapter pet words, or accidentally dropping character names).
+Enforces senior human line-editor discipline on every proposed rewrite:
+  1. Target-Defect Resolution: existing severe/structural defects (tautologies,
+     grammar bugs, machine-like chapter endings) must actually drop, not persist.
+  2. Positional Closer Verification: re-runs `detect_chapter_ending_smells()` on
+     chapter/scene-ending rewrites so one tidy closer isn't swapped for another.
+  3. Anti-Invention / Continuity Guard: blocks hallucinated proper nouns, numbers,
+     clock times/seasons/counts ('twice that autumn', 'nine o'clock', 'alarm for six'),
+     and concrete setting/vehicle props ('passenger seat' on a bike path, 'parking garage',
+     'downstairs', 'nightstand') absent from the surrounding scene.
+  4. First-Class DELETE (`proposed_text == ""` with `allow_delete=True`) and
+     Multi-Paragraph SPLIT (`\\n\\n` inside `proposed_text`), cleanly collapsing
+     blank lines on delete so no formatting artifacts remain.
 """
 from __future__ import annotations
 
@@ -15,22 +24,44 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from .cliche_detector import detect_chapter_ending_smells
 from .editorial_corpus import directive_id_set
 from .parser import Manuscript, Paragraph, _sha256
 from .profiles import LoadedProfile
 from .state import ProjectState, utc_now_iso
 from .static_analyzer import EM_DASH_RE, analyze_paragraph
 
-# Capitalized mid-sentence tokens (likely character names, places, organizations)
-ENTITY_RE = re.compile(r"(?<!^)(?<![.!?\"“‘]\s)\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*)\b")
+ENTITY_RE = re.compile(r"(?<!^)(?<![.!?\"“‘—]\s)(?<![.!?\"“‘—])\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*)\b")
 NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*\b")
+INVENTED_TIME_OR_COUNT_RE = re.compile(
+    r"\b("
+    r"o['’]clock|midnight|noon|"
+    r"twice|thrice|three\s+times|four\s+times|five\s+times|"
+    r"spring|summer|autumn|winter|"
+    r"january|february|march|april|june|july|august|september|october|november|december|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"half\s+(?:an\s+)?hour|twenty|thirty|forty|fifty|dozen|"
+    r"three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Concrete physical setting/vehicle/prop words that LLMs habitually invent to pad endings
+CONCRETE_PROP_WATCHLIST = [
+    "passenger seat", "steering wheel", "windshield", "parking garage", "parking lot",
+    "crosswalk", "downstairs", "upstairs", "staircase", "coffee", "kettle", "mug",
+    "nightstand", "boarding pass", "suitcase", "alarm", "inbox", "spreadsheet",
+    "fence", "balcony", "elevator", "umbrella", "cigarette", "bartender", "waiter",
+]
+
 COMMON_CAPS = {
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
     "January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December", "The", "This", "That", "There",
     "These", "Those", "Here", "When", "Where", "While", "After", "Before", "Still",
     "Even", "Just", "Only", "Maybe", "Perhaps", "Suddenly", "Finally", "Really",
-    "Actually", "Well", "Yes", "God", "Lord",
+    "Actually", "Well", "Yes", "God", "Lord", "Not", "And", "But", "For", "Nor",
+    "Yet", "Once", "Some", "Every", "Neither", "Either", "None", "Most", "Back",
 }
 
 
@@ -43,80 +74,228 @@ def _extract_entities(text: str) -> set[str]:
     return ents
 
 
+def _scene_context_text(para: Paragraph, manuscript: Manuscript | None) -> tuple[str, str, bool, bool]:
+    """Return (full_scene_text, chapter_first_para_text, is_chapter_end, is_scene_end)."""
+    if manuscript is None:
+        return para.text, "", False, False
+    for ch in manuscript.chapters:
+        if ch.id != para.chapter_id:
+            continue
+        first_text = ch.paragraphs[0].text if ch.paragraphs else ""
+        for sc_idx, sc in enumerate(ch.scenes):
+            if sc.id == para.scene_id:
+                sc_text = "\n\n".join(p.text for p in sc.paragraphs)
+                is_sc_end = bool(sc.paragraphs and sc.paragraphs[-1].id == para.id)
+                is_ch_end = is_sc_end and (sc_idx == len(ch.scenes) - 1)
+                return sc_text, first_text, is_ch_end, is_sc_end
+    return para.text, "", False, False
+
+
+def _check_invented_facts(
+    scene_text: str,
+    proposed_text: str,
+    allow_new_facts: bool,
+) -> tuple[list[str], list[str]]:
+    """Detect newly invented entities, numbers, times/seasons/counts, and concrete props."""
+    hard: list[str] = []
+    warns: list[str] = []
+    scene_low = scene_text.lower()
+    prop_low = proposed_text.lower()
+
+    # 1. Newly invented proper nouns / named entities
+    scene_ents = {e.lower() for e in _extract_entities(scene_text)}
+    new_ents = sorted(
+        e for e in _extract_entities(proposed_text)
+        if e.lower() not in scene_ents and e.lower() not in scene_low
+    )
+    if new_ents:
+        msg = f"Invented proper noun(s) absent from scene: {', '.join(new_ents[:4])}"
+        (warns if allow_new_facts else hard).append(msg)
+
+    # 2. Newly invented digits
+    scene_nums = set(NUMBER_RE.findall(scene_text))
+    new_nums = sorted(set(NUMBER_RE.findall(proposed_text)) - scene_nums)
+    if new_nums:
+        msg = f"Invented number(s) absent from scene: {', '.join(new_nums[:4])}"
+        (warns if allow_new_facts else hard).append(msg)
+
+    # 3. Newly invented clock times, seasons, calendar markers, or counts ('twice', 'autumn', 'six', 'o'clock')
+    scene_times = {m.group(0).lower() for m in INVENTED_TIME_OR_COUNT_RE.finditer(scene_low)}
+    new_times = sorted({
+        m.group(0).lower()
+        for m in INVENTED_TIME_OR_COUNT_RE.finditer(prop_low)
+        if m.group(0).lower() not in scene_times
+    })
+    if new_times:
+        msg = f"Invented time/season/count detail(s) absent from scene: {', '.join(new_times[:5])}"
+        (warns if allow_new_facts else hard).append(msg)
+
+    # 4. Newly invented concrete setting/vehicle/room props ('passenger seat', 'parking garage', 'nightstand')
+    new_props = [
+        prop for prop in CONCRETE_PROP_WATCHLIST
+        if re.search(rf"\b{re.escape(prop)}\b", prop_low)
+        and not re.search(rf"\b{re.escape(prop)}\b", scene_low)
+    ]
+    if new_props:
+        msg = f"Invented concrete prop/setting absent from scene: {', '.join(new_props[:4])}"
+        (warns if allow_new_facts else hard).append(msg)
+
+    return hard, warns
+
+
 def verify_rewrite(
     para: Paragraph,
     proposed_text: str,
     profile: LoadedProfile,
     scan_report: dict[str, Any],
     voice_bible: dict[str, Any] | None = None,
+    manuscript: Manuscript | None = None,
     allow_length_change: bool = False,
+    allow_delete: bool = False,
+    allow_new_facts: bool = False,
 ) -> dict[str, Any]:
-    """Re-score a proposed rewrite against static rules, echo banlist, and entity guardrails."""
+    """Re-score a proposed rewrite against static rules, closers, echo banlist, and anti-invention laws."""
     proposed_clean = proposed_text.strip()
+    orig_report = scan_report.get("paragraphs", {}).get(para.id, {})
+    score_before_hint = orig_report.get("priority_score", 0)
+
+    # First-class DELETE support for cutting gratuitous standalone mic-drop/summary paragraphs
     if not proposed_clean:
+        if not allow_delete:
+            return {
+                "passed": False,
+                "hard_failures": ["Proposed rewrite is empty (pass allow_delete=true to delete this paragraph)."],
+                "warnings": [],
+                "score_before": score_before_hint,
+                "score_after": 100,
+                "score_delta": 100,
+            }
+        hard_del: list[str] = []
+        if voice_bible:
+            for term in voice_bible.get("preserve_terms", []):
+                if term in para.text:
+                    hard_del.append(f"Deleting paragraph would drop required preserve_term '{term}'.")
         return {
-            "passed": False,
-            "hard_failures": ["Proposed rewrite is empty."],
+            "passed": len(hard_del) == 0,
+            "hard_failures": hard_del,
             "warnings": [],
-            "score_before": scan_report["paragraphs"].get(para.id, {}).get("priority_score", 0),
-            "score_after": 100,
-            "score_delta": 100,
+            "deleted": True,
+            "score_before": score_before_hint,
+            "score_after": 0,
+            "score_delta": -score_before_hint,
+            "lexical_flags_before": orig_report.get("metrics", {}).get("severe", 0) + orig_report.get("metrics", {}).get("structural", 0),
+            "lexical_flags_after": 0,
+            "severe_before": orig_report.get("metrics", {}).get("severe", 0),
+            "severe_after": 0,
+            "em_dashes_before": len(EM_DASH_RE.findall(para.text)),
+            "em_dashes_after": 0,
+            "remaining_findings": [],
         }
 
+    scene_text, ch_first_text, is_ch_end, is_sc_end = _scene_context_text(para, manuscript)
+    if orig_report.get("is_chapter_ending"):
+        is_ch_end = True
+        is_sc_end = True
+
     before = analyze_paragraph(para, profile)
-    fake_after_para = Paragraph(
-        id=para.id,
-        chapter_id=para.chapter_id,
-        scene_id=para.scene_id,
-        index_in_scene=para.index_in_scene,
-        index_global=para.index_global,
-        file_path=para.file_path,
-        char_start=para.char_start,
-        char_end=para.char_end,
-        line_start=para.line_start,
-        line_end=para.line_end,
-        text=proposed_clean,
-        word_count=len(proposed_clean.split()),
-        content_hash=_sha256(proposed_clean),
-        is_dialogue_heavy=para.is_dialogue_heavy,
-    )
-    after = analyze_paragraph(fake_after_para, profile)
+    if is_sc_end:
+        before_closers = detect_chapter_ending_smells(
+            para.text,
+            first_para_text=ch_first_text if is_ch_end else "",
+            is_chapter_end=is_ch_end,
+        )
+        for ch_hit in before_closers:
+            before["findings"].append(ch_hit)
+            if ch_hit["severity"] == "severe":
+                before["metrics"]["severe"] += 1
+            elif ch_hit["severity"] == "structural":
+                before["metrics"]["structural"] += 1
+
+    # Support multi-paragraph SPLIT (`\n\n` inside proposed_clean)
+    segments = [seg.strip() for seg in re.split(r"\n\s*\n", proposed_clean) if seg.strip()]
+    after_findings: list[dict[str, Any]] = []
+    after_severe = 0
+    after_structural = 0
+    after_scores: list[int] = []
+
+    for seg_idx, seg in enumerate(segments):
+        fake_para = Paragraph(
+            id=f"{para.id}_seg{seg_idx}",
+            chapter_id=para.chapter_id,
+            scene_id=para.scene_id,
+            index_in_scene=para.index_in_scene,
+            index_global=para.index_global,
+            file_path=para.file_path,
+            char_start=para.char_start,
+            char_end=para.char_end,
+            line_start=para.line_start,
+            line_end=para.line_end,
+            text=seg,
+            word_count=len(seg.split()),
+            content_hash=_sha256(seg),
+            is_dialogue_heavy=para.is_dialogue_heavy,
+        )
+        seg_res = analyze_paragraph(fake_para, profile)
+        if is_sc_end and seg_idx == len(segments) - 1:
+            after_closers = detect_chapter_ending_smells(
+                seg,
+                first_para_text=ch_first_text if is_ch_end else "",
+                is_chapter_end=is_ch_end,
+            )
+            for ch_hit in after_closers:
+                seg_res["findings"].append(ch_hit)
+                if ch_hit["severity"] == "severe":
+                    seg_res["metrics"]["severe"] += 1
+                elif ch_hit["severity"] == "structural":
+                    seg_res["metrics"]["structural"] += 1
+                seg_res["priority_score"] = min(100, seg_res["priority_score"] + 18)
+
+        after_findings.extend(seg_res["findings"])
+        after_severe += seg_res["metrics"]["severe"]
+        after_structural += seg_res["metrics"]["structural"]
+        after_scores.append(seg_res["priority_score"])
 
     hard_failures: list[str] = []
     warnings: list[str] = []
 
     before_rule_matches = {(f["rule_id"], f["match"].lower()) for f in before["findings"]}
-    after_rule_matches = {(f["rule_id"], f["match"].lower()) for f in after["findings"]}
 
     # 1. Did the rewrite introduce ANY brand-new severe or structural tell?
     new_severe = [
-        f for f in after["findings"]
+        f for f in after_findings
         if f["severity"] == "severe" and (f["rule_id"], f["match"].lower()) not in before_rule_matches
     ]
     new_structural = [
-        f for f in after["findings"]
+        f for f in after_findings
         if f["severity"] == "structural" and (f["rule_id"], f["match"].lower()) not in before_rule_matches
     ]
     if new_severe:
         samples = ", ".join(f"{f['rule_name']}: '{f['match']}'" for f in new_severe[:3])
-        hard_failures.append(f"Rewrite introduced new severe AI tell(s): {samples}")
+        hard_failures.append(f"Rewrite introduced new severe defect(s): {samples}")
 
     before_lex = before["metrics"]["severe"] + before["metrics"]["structural"]
-    after_lex = after["metrics"]["severe"] + after["metrics"]["structural"]
+    after_lex = after_severe + after_structural
     if after_lex > before_lex:
         samples = ", ".join(f"{f['rule_name']}: '{f['match']}'" for f in (new_severe + new_structural)[:4])
         hard_failures.append(
-            f"Lexical AI flags increased ({before_lex} -> {after_lex}): {samples or 'check structural hits'}"
+            f"Hard/structural defects increased ({before_lex} -> {after_lex}): {samples or 'check structural hits'}"
         )
     elif new_structural:
         samples = ", ".join(f"'{f['match']}'" for f in new_structural[:3])
         warnings.append(f"Introduced new structural/corpus hit(s): {samples}")
 
-    if after["metrics"]["severe"] > 0:
-        rem = ", ".join(f"'{f['match']}'" for f in after["findings"] if f["severity"] == "severe")
-        warnings.append(f"Still contains severe AI flag(s): {rem}")
+    # 2. Did the rewrite FAIL to fix an existing non-corpus defect (e.g. leaving a tautology or grammar bug unfixed)?
+    unresolved = [
+        f for f in after_findings
+        if f["severity"] in {"severe", "structural"}
+        and f["rule_id"] != "kobak_corpus"
+        and f["rule_id"] in {bf["rule_id"] for bf in before["findings"]}
+    ]
+    if unresolved:
+        samples = ", ".join(f"{f['rule_name']} ('{f['match']}')" for f in unresolved[:3])
+        hard_failures.append(f"Rewrite left existing defect(s) unresolved: {samples}")
 
-    # 2. Did the rewrite inject any manuscript-wide echoed phrase or top pet word?
+    # 3. Did the rewrite inject any manuscript-wide echoed phrase or top pet word?
     echoes = scan_report.get("cross_chapter_echoes", {})
     orig_low = para.text.lower()
     prop_low = proposed_clean.lower()
@@ -137,7 +316,12 @@ def verify_rewrite(
             "Rewrite injected manuscript-wide overused echo(es): " + ", ".join(injected_echoes[:4])
         )
 
-    # 3. Check em-dash inflation when manuscript already warns on em-dashes
+    # 4. Anti-Invention / Continuity Hallucination Guard
+    inv_hard, inv_warn = _check_invented_facts(scene_text, proposed_clean, allow_new_facts=allow_new_facts)
+    hard_failures.extend(inv_hard)
+    warnings.extend(inv_warn)
+
+    # 5. Em-dash inflation guard
     macro_signals = {w["signal"] for w in scan_report.get("macro_warnings", [])}
     em_before = len(EM_DASH_RE.findall(para.text))
     em_after = len(EM_DASH_RE.findall(proposed_clean))
@@ -146,7 +330,7 @@ def verify_rewrite(
             f"Em-dashes increased ({em_before} -> {em_after}) while manuscript already has em_dash_overuse."
         )
 
-    # 4. Preserve character names / proper nouns / key numbers / voice_bible preserve_terms
+    # 6. Preserve character names / proper nouns / key numbers / voice_bible preserve_terms
     orig_ents = _extract_entities(para.text)
     prop_ents = _extract_entities(proposed_clean)
     dropped_ents = sorted(e for e in orig_ents if e not in prop_ents and e.lower() not in prop_low)
@@ -164,17 +348,17 @@ def verify_rewrite(
     if dropped_nums:
         warnings.append(f"Number(s) in original missing from rewrite: {', '.join(dropped_nums[:5])}")
 
-    # 5. Wild length drift guard
+    # 7. Wild length drift guard (cuts down to 45% are normal when trimming thesis wraps; >130% bloat warns!)
     if not allow_length_change and para.word_count >= 25:
         ratio = len(proposed_clean.split()) / max(para.word_count, 1)
-        if ratio < 0.55 or ratio > 1.50:
+        if ratio < 0.40 or ratio > 1.30:
             warnings.append(
                 f"Large word-count shift ({para.word_count}w -> {len(proposed_clean.split())}w, {round(ratio*100)}%). "
-                "Verify no plot/fact details were dropped or padded."
+                "Verify nothing essential was lost and no padding was added."
             )
 
-    score_before = before["priority_score"]
-    score_after = after["priority_score"]
+    score_before = max(before["priority_score"], score_before_hint)
+    score_after = max(after_scores) if after_scores else 0
     if para.text.strip() == proposed_clean:
         warnings.append("Proposed text is identical to original.")
 
@@ -182,26 +366,29 @@ def verify_rewrite(
         "passed": len(hard_failures) == 0,
         "hard_failures": hard_failures,
         "warnings": warnings,
+        "deleted": False,
+        "split_paragraphs": len(segments),
         "score_before": score_before,
         "score_after": score_after,
         "score_delta": score_after - score_before,
         "lexical_flags_before": before_lex,
         "lexical_flags_after": after_lex,
         "severe_before": before["metrics"]["severe"],
-        "severe_after": after["metrics"]["severe"],
+        "severe_after": after_severe,
         "em_dashes_before": em_before,
         "em_dashes_after": em_after,
         "remaining_findings": [
             {"severity": f["severity"], "rule": f["rule_name"], "match": f["match"]}
-            for f in after["findings"]
+            for f in after_findings
         ],
     }
 
 
-def record_audits(state: ProjectState, payload: dict[str, Any]) -> dict[str, Any]:
-    """Store LLM deep-prose audit findings and update work queue status/priorities."""
+def record_audits(state: ProjectState, payload: dict[str, Any], manuscript: Manuscript | None = None) -> dict[str, Any]:
+    """Store LLM deep-prose audit findings (with content_hash for split/delete resilience)."""
     audits = state.load_audits()
     queue = state.load_queue()
+    p_map = manuscript.paragraph_map() if manuscript else {}
     added = 0
 
     for entry in payload.get("audits", []):
@@ -211,6 +398,7 @@ def record_audits(state: ProjectState, payload: dict[str, Any]) -> dict[str, Any
             continue
         audits[pid] = {
             "paragraph_id": pid,
+            "content_hash": p_map[pid].content_hash if pid in p_map else entry.get("content_hash", ""),
             "audited_at": utc_now_iso(),
             "issues": issues,
         }
@@ -223,7 +411,6 @@ def record_audits(state: ProjectState, payload: dict[str, Any]) -> dict[str, Any
         if item["scene_id"] in audited_scenes and item["status"] == "pending":
             item["status"] = "audited"
             item["updated_at"] = utc_now_iso()
-        # Boost priority for scenes with newly reported LLM issues
         scene_issue_count = sum(len(audits.get(pid, {}).get("issues", [])) for pid in item["paragraph_ids"])
         if scene_issue_count > 0:
             item["priority_score"] = min(100, item["static_priority"] + min(25, scene_issue_count * 10))
@@ -238,7 +425,7 @@ def submit_and_verify_rewrites(
     profile: LoadedProfile,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Validate proposed rewrites through the anti-regression gate and persist results."""
+    """Validate proposed rewrites through the anti-regression + anti-invention gate."""
     scan_report = state.load_scan()
     voice_bible = state.load_voice_bible()
     rewrites_store = state.load_rewrites()
@@ -268,13 +455,17 @@ def submit_and_verify_rewrites(
             continue
 
         proposed = item.get("proposed_text", "")
+        allow_del = bool(item.get("allow_delete", False))
         verification = verify_rewrite(
             para,
             proposed,
             profile,
             scan_report,
             voice_bible=voice_bible,
+            manuscript=manuscript,
             allow_length_change=bool(item.get("allow_length_change", False)),
+            allow_delete=allow_del,
+            allow_new_facts=bool(item.get("allow_new_facts", False)),
         )
 
         status = "verified" if verification["passed"] else "needs_revision"
@@ -293,6 +484,7 @@ def submit_and_verify_rewrites(
             "original_hash": para.content_hash,
             "original_text": para.text,
             "proposed_text": proposed.strip(),
+            "allow_delete": allow_del,
             "rationale": item.get("rationale", ""),
             "rules_applied": rules_applied,
             "verification": verification,
@@ -313,7 +505,6 @@ def submit_and_verify_rewrites(
 
     state.save_rewrites(rewrites_store)
 
-    # Mark scenes whose submitted rewrites all passed as `rewritten`
     submitted_scenes = set(payload.get("scene_ids", []))
     failed_scenes = {
         p_map[r["paragraph_id"]].scene_id
@@ -338,9 +529,8 @@ def _compute_patched_file_text(
     file_path: Path,
     file_rewrites: list[tuple[Paragraph, dict[str, Any]]],
 ) -> tuple[str, str]:
-    """Compute (original_text, new_text) for one file by applying verified span replacements."""
+    """Compute (original_text, new_text) applying replacements, splits, and clean deletes."""
     raw = file_path.read_text(encoding="utf-8")
-    # Apply in reverse character offset order so earlier offsets never shift
     ordered = sorted(file_rewrites, key=lambda pair: pair[0].char_start, reverse=True)
     updated = raw
     for para, rw in ordered:
@@ -349,7 +539,18 @@ def _compute_patched_file_text(
             raise RuntimeError(
                 f"Refusing to patch {file_path} ({para.id}): file changed since rewrite was generated. Re-scan first."
             )
-        updated = updated[: para.char_start] + rw["proposed_text"] + updated[para.char_end :]
+        rep_text = rw["proposed_text"]
+        c_start, c_end = para.char_start, para.char_end
+        # On DELETE (empty proposed_text), also trim one adjacent blank-line block so no gap remains
+        if not rep_text and rw.get("allow_delete"):
+            while c_end < len(updated) and updated[c_end] in "\r\n":
+                c_end += 1
+            if c_end == len(updated):
+                while c_start > 0 and updated[c_start - 1] in "\r\n":
+                    c_start -= 1
+                if c_start > 0:
+                    rep_text = "\n"
+        updated = updated[:c_start] + rep_text + updated[c_end:]
     return raw, updated
 
 
@@ -396,7 +597,7 @@ def apply_verified_rewrites(
     backup: bool = True,
     only_paragraph_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Atomically patch verified rewrites back into manuscript source files."""
+    """Atomically patch verified rewrites (including splits and deletes) back into source files."""
     rewrites = state.load_rewrites()
     p_map = manuscript.paragraph_map()
 
@@ -413,7 +614,6 @@ def apply_verified_rewrites(
     if not by_file:
         return {"files_modified": 0, "paragraphs_applied": 0, "backups": [], "dry_run": dry_run}
 
-    # Pre-validate ALL files before writing any file (all-or-nothing safety)
     planned: list[tuple[Path, str, list[tuple[Paragraph, dict[str, Any]]]]] = []
     for fpath in sorted(by_file):
         _, patched = _compute_patched_file_text(fpath, by_file[fpath])
@@ -452,7 +652,6 @@ def apply_verified_rewrites(
 
         state.save_rewrites(rewrites)
 
-        # Update scene queue status
         queue = state.load_queue()
         applied_scenes = {p_map[pid].scene_id for pid in applied_pids}
         for q_item in queue["items"]:
@@ -479,7 +678,7 @@ def import_workbench_decisions(
     profile: LoadedProfile,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Import decisions exported from the offline Review Workbench HTML (Accept / Your Rewrite / Dismiss)."""
+    """Import decisions exported from the offline Review Workbench HTML."""
     scan_report = state.load_scan()
     voice_bible = state.load_voice_bible()
     rewrites = state.load_rewrites()
@@ -512,9 +711,19 @@ def import_workbench_decisions(
             continue
 
         proposed = (d.get("proposed_text") or "").strip()
-        if not proposed:
+        allow_del = bool(d.get("allow_delete", False)) or (action == "delete")
+        if not proposed and not allow_del:
             continue
-        ver = verify_rewrite(para, proposed, profile, scan_report, voice_bible=voice_bible)
+        ver = verify_rewrite(
+            para,
+            proposed,
+            profile,
+            scan_report,
+            voice_bible=voice_bible,
+            manuscript=manuscript,
+            allow_delete=allow_del,
+            allow_new_facts=(action == "custom"),  # Author's own hand-written edits may add facts
+        )
         if not ver["passed"] or ver["warnings"]:
             warnings.append({
                 "paragraph_id": pid,
@@ -529,17 +738,18 @@ def import_workbench_decisions(
             "original_hash": para.content_hash,
             "original_text": para.text,
             "proposed_text": proposed,
+            "allow_delete": allow_del,
             "rationale": (
                 rewrites.get(pid, {}).get("rationale", "")
                 if action == "accepted"
                 else "Author custom rewrite"
             ),
-            "source": "user" if action == "custom" else "llm",
+            "source": "user" if action in {"custom", "delete"} else "llm",
             "verification": ver,
             "status": "verified",
             "submitted_at": utc_now_iso(),
         }
-        if action == "custom":
+        if action in {"custom", "delete"}:
             custom += 1
         else:
             accepted += 1

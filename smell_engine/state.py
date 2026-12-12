@@ -80,7 +80,7 @@ class ProjectState:
         return self.dir / "rewrites.json"
 
     def save_scan(self, report: dict[str, Any]) -> dict[str, Any]:
-        """Save latest static scan, preserve initial baseline, and incrementally update work queue."""
+        """Save latest static scan, remap hash-anchored state on ID shifts, and update work queue."""
         report_with_ts = dict(report)
         report_with_ts["scanned_at"] = utc_now_iso()
         atomic_write_json(self.scan_path, report_with_ts)
@@ -92,9 +92,64 @@ class ProjectState:
                 "summary": report["summary"],
             })
 
+        self._remap_state_by_content_hash(report_with_ts["paragraphs"])
         queue = self._sync_work_queue(report_with_ts)
         atomic_write_json(self.queue_path, queue)
         return queue
+
+    def _remap_state_by_content_hash(self, paragraphs: dict[str, dict[str, Any]]) -> None:
+        """Keep unapplied rewrites & audits attached to their exact paragraph across splits/deletes."""
+        # Build unique (file_path, content_hash) -> new_pid index
+        hash_to_pids: dict[tuple[str, str], list[str]] = {}
+        for pid, p in paragraphs.items():
+            key = (p["file_path"], p["content_hash"])
+            hash_to_pids.setdefault(key, []).append(pid)
+
+        rewrites = self.load_rewrites()
+        if rewrites:
+            new_rw: dict[str, Any] = {}
+            changed = False
+            for pid, rw in rewrites.items():
+                if rw.get("status") == "applied":
+                    new_rw[pid] = rw
+                    continue
+                if pid in paragraphs and paragraphs[pid]["content_hash"] == rw.get("original_hash"):
+                    new_rw[pid] = rw
+                    continue
+                matches = hash_to_pids.get((rw.get("file_path", ""), rw.get("original_hash", "")), [])
+                if len(matches) == 1:
+                    new_pid = matches[0]
+                    rw = dict(rw)
+                    rw["paragraph_id"] = new_pid
+                    rw["scene_id"] = paragraphs[new_pid]["scene_id"]
+                    new_rw[new_pid] = rw
+                    changed = True
+                else:
+                    new_rw[pid] = rw
+            if changed:
+                self.save_rewrites(new_rw)
+
+        audits = self.load_audits()
+        if audits:
+            hash_only: dict[str, list[str]] = {}
+            for pid, p in paragraphs.items():
+                hash_only.setdefault(p["content_hash"], []).append(pid)
+            new_aud: dict[str, Any] = {}
+            aud_changed = False
+            for pid, aud in audits.items():
+                chash = aud.get("content_hash", "")
+                if pid in paragraphs and (not chash or paragraphs[pid]["content_hash"] == chash):
+                    new_aud[pid] = aud
+                elif chash and len(hash_only.get(chash, [])) == 1:
+                    new_pid = hash_only[chash][0]
+                    aud = dict(aud)
+                    aud["paragraph_id"] = new_pid
+                    new_aud[new_pid] = aud
+                    aud_changed = True
+                else:
+                    new_aud[pid] = aud
+            if aud_changed:
+                self.save_audits(new_aud)
 
     def _sync_work_queue(self, report: dict[str, Any]) -> dict[str, Any]:
         """Incrementally merge new static scan into work_queue.json using paragraph hashes.

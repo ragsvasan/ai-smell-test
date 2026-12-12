@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .nlp_utils import split_sentence_spans
+
 # ---------------------------------------------------------------------------
 # Mechanical Grammar & Copy-Edit Patterns
 # ---------------------------------------------------------------------------
@@ -38,10 +40,18 @@ COMMA_SPLICE_RE = re.compile(
     re.IGNORECASE,
 )
 
-DOUBLE_PUNCT_RE = re.compile(r"(?:,,|\s+[,;:]|\.\.(?!\.))")
+DOUBLE_PUNCT_RE = re.compile(r"(?:,,|\s+[,;:]|(?<!\.)\.\.(?!\.))")
 
 EGGCORN_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
-    ("grammar_eggcorn_of", re.compile(r"\b(could|should|would|might|must)\s+of\b", re.IGNORECASE), "Usage error: use 'have' (e.g. 'could have' / 'could've'), not 'of'."),
+    (
+        "grammar_eggcorn_of",
+        re.compile(
+            r"\b(could|should|would|might|must)\s+of\b"
+            r"(?!\s+(?:anyone|anybody|someone|somebody|everyone|everybody|no\s+one|him|her|them|me|us|you|it|whom|which|a\b|an\b|the\b|my\b|his\b|their\b|our\b|your\b))",
+            re.IGNORECASE,
+        ),
+        "Usage error: use 'have' (e.g. 'could have' / 'could've'), not 'of'.",
+    ),
     ("grammar_eggcorn_idiom", re.compile(
         r"\b("
         r"for\s+all\s+intensive\s+purposes|"
@@ -351,8 +361,7 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
         )
 
     # 5. Sentence-level craft: overloaded run-on sentences & sticky glue-word sentences
-    for sm in SENTENCE_SPAN_RE.finditer(text):
-        sent = sm.group(0).strip()
+    for s_start, s_end, sent in split_sentence_spans(text):
         if not sent:
             continue
         words = WORD_RE.findall(sent)
@@ -369,8 +378,8 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
                 "craft_overloaded_sentence",
                 "Overloaded / Run-On Sentence",
                 "structural-soft",
-                sm.start(),
-                min(sm.end(), sm.start() + 90),
+                s_start,
+                min(s_end, s_start + 90),
                 sent[:90] + ("…" if len(sent) > 90 else ""),
                 f"{reason}. Split into two cleaner beats so the rhythm lands cleanly.",
                 allow_overlap=True,
@@ -383,8 +392,8 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
                     "craft_sticky_sentence",
                     f"Sticky / Glue-Heavy Sentence ({round(glue_ratio * 100)}% filler)",
                     "structural-soft",
-                    sm.start(),
-                    min(sm.end(), sm.start() + 85),
+                    s_start,
+                    min(s_end, s_start + 85),
                     sent[:85] + ("…" if len(sent) > 85 else ""),
                     f"{round(glue_ratio * 100)}% of this {wc}-word sentence is function/glue words. Tighten around concrete nouns and verbs.",
                     allow_overlap=True,
