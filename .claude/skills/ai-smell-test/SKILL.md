@@ -25,8 +25,9 @@ When the user asks to de-AI a novel, chapter, or document and review **one passa
 
 1. **Full Static Scan** (catches AI-ness, modern literary-LLM tells, machine-like chapter endings, clichés, tautologies/hollow knowing assertions, grammar/usage bugs, voice-outlier scenes, and idiom-filtered cross-chapter echoes at 0 LLM token cost; add `--soft` only if you want soft same-sentence stem-echo checks):
    ```bash
-   python3 /Users/rags/ai-smell-test/novel_smell.py scan <path> --profile <fiction|nonfiction|hybrid>
+   python3 /Users/rags/ai-smell-test/novel_smell.py scan <path> --profile <fiction|nonfiction|hybrid> [--source drafts|manuscript|compiled]
    ```
+   For a project folder holding several copies (drafts/, manuscript/, full-manuscript.md) with no `notes/presented-order-source.json`, scan exits 2 until you ask the author which copy is canonical and pass `--source` once. Findings come in two tiers: **defect** (gate-enforced) and **shape** (report-only, often voice). Never "fix" a shape the author has not asked about.
 2. **Calibrate Author Voice Bible** (once per manuscript; include any book-specific house rules via `--note` and protected character/place names via `--preserve`):
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py calibrate <path> --preserve "Name1,Name2"
@@ -35,9 +36,9 @@ When the user asks to de-AI a novel, chapter, or document and review **one passa
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py next-batch <path> --scenes 2 --max-words 2500 --format md
    ```
-   - Follow EVERY **Mandatory Editorial Rules Corpus (`ED-01`..`ED-22`)** directive injected into the packet (see `/Users/rags/ai-smell-test/editorial_corpus.json` or `novel_smell.py rules`).
-   - **Cut First, Never Invent (`ED-21`)**: Never introduce new props, scenery, clock times, frequencies, or numbers absent from the scene. Prefer cutting redundant summary tails (or deleting pure-summary paragraphs with `"proposed_text": "", "allow_delete": true`, or splitting dense paragraphs with `\n\n`).
-   - Draft surgical, voice-faithful rewrites and cite `rules_applied: ["ED-XX", ...]`.
+   - Triage EVERY `[CANDIDATE]` with one action, **KEEP_VOICE first**: `KEEP_VOICE` (+`defense`), `CUT_SPAN` (`cut_sentences: [i]`), or `SURGICAL_REWRITE` (`replacements: {"i": "..."}`). Sentences are numbered `[i]` in the packet; the tool rebuilds the paragraph so untouched sentences stay byte-identical. Obey the scene's craft notes and the project's hard constraints in the packet.
+   - Follow the **Editorial Rules Corpus (`ED-01`..`ED-22`)** directives in the packet and cite `rules_applied`.
+   - **Cut First, Never Invent (`ED-21`)**: the gate blocks new names, numbers, times, quoted speech, speaker changes, second-person or tense drift, and badges any new noun for the author.
 4. **Verify Through the Anti-Regression Gate**:
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py submit-audit <path> --input <audit.json>
@@ -45,6 +46,8 @@ When the user asks to de-AI a novel, chapter, or document and review **one passa
    ```
    If `needs_revision > 0`, fix any flagged regression and re-submit until `needs_revision == 0`.
 5. **Present ONE Passage at a Time to the User** (clean, easy to comprehend — NEVER dump 10 diffs at once!):
+   **Only author-approved rewrites are ever written to disk.** `submit-rewrites` stores gate-passed suggestions as `verified` (unreviewed) and failures as `needs_revision`; `apply`, the workbench Apply button and `apply-decisions` write only records the author approved via `decide` (accept/custom/delete) or the workbench. A suggestion that failed the gate can be approved only by the author: `decide ... --force --reason "..."` typed in an interactive terminal, or the live workbench. Non-interactive runs (agents, scripts, `apply-decisions` files) always get the full gate: `--force` is refused and custom text gets no relaxed fact-check. Every workbench/import decision must carry the paragraph's `original_hash` and `anchor` (from `review-one --json` or the page export); otherwise it is rejected. Records follow their paragraph across edits by diff alignment; text repeated in a file (e.g. `"Yeah."`) only follows when unchanged unique neighbours pin it, otherwise the record is orphaned and reported (`orphaned_approvals` / `unplaceable_approvals`) and must be re-made. These gates are guardrails against mistakes, rule-following agents and hostile web pages — not a security boundary against a local process that deliberately bypasses them (it could edit the file directly). Agents must never wrap the CLI in a pty, scrape the workbench token, or otherwise impersonate the author.
+
    ```bash
    python3 /Users/rags/ai-smell-test/novel_smell.py review-one <path> --filter suggested --index 0
    ```

@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .state import anchor_matches, anchors_from_rows, stored_anchor
 from .parser import Manuscript
 
 
@@ -60,6 +61,7 @@ def _build_workbench_payload(
     rewrites: dict[str, Any] | None = None,
     baseline: dict[str, Any] | None = None,
     live_mode: bool = False,
+    api_token: str = "",
 ) -> dict[str, Any]:
     audits = audits or {}
     rewrites = rewrites or {}
@@ -67,6 +69,7 @@ def _build_workbench_payload(
     ch_title_map = {ch.id: ch.title for ch in manuscript.chapters}
     sc_title_map = {sc.id: sc.title for sc in manuscript.scenes}
 
+    anchors = anchors_from_rows([(q.id, q.file_path, q.char_start, q.content_hash) for q in manuscript.paragraphs])
     items: list[dict[str, Any]] = []
     for p in manuscript.paragraphs:
         pr = para_reports.get(p.id, {})
@@ -104,18 +107,30 @@ def _build_workbench_payload(
         suggested_text = ""
         rationale = ""
         rw_status = ""
+        gate_failures: list[str] = []
         if rw:
             rw_status = rw.get("status", "")
             suggested_text = rw.get("proposed_text", "")
             rationale = rw.get("rationale", "")
-            if rw_status == "applied":
+            if rw_status != "applied" and (
+                (rw.get("original_hash") and rw.get("original_hash") != p.content_hash)
+                or not anchor_matches(rw, anchors.get(p.id))
+            ):
+                # Stale record (paragraph text changed since it was written): never surface it.
+                rw = None
+                rw_status = ""
+                suggested_text = ""
+                rationale = ""
+            elif rw_status == "applied":
                 decision = "applied"
                 user_text = suggested_text
-            elif rw.get("source") == "user" and rw_status == "verified":
-                decision = "custom"
+            elif rw_status == "approved":
+                decision = "custom" if rw.get("source") == "user" else "accepted"
                 user_text = suggested_text
             elif rw_status == "dismissed":
                 decision = "dismissed"
+            if rw is not None and rw_status == "needs_revision":
+                gate_failures = rw.get("verification", {}).get("hard_failures", [])
 
         items.append({
             "id": p.id,
@@ -127,6 +142,7 @@ def _build_workbench_payload(
             "line_end": p.line_end,
             "word_count": p.word_count,
             "content_hash": p.content_hash,
+            "anchor": stored_anchor(anchors.get(p.id)),
             "priority": score + (20 if audit_issues else 0) + (15 if suggested_text else 0),
             "raw_priority": score,
             "categories": cats,
@@ -160,6 +176,10 @@ def _build_workbench_payload(
             "suggested_rationale": rationale,
             "rules_applied": rw.get("rules_applied", []) if rw else [],
             "rw_status": rw_status,
+            "gate_failures": gate_failures,
+            "triage_action": (rw or {}).get("action", "") if rw_status in {"verified", "needs_revision", "suggest_keep"} else "",
+            "new_nouns": ((rw or {}).get("verification") or {}).get("new_nouns", []),
+            "changed_sentences": ((rw or {}).get("verification") or {}).get("changed_sentences", []),
             "decision": decision,
             "user_text": user_text,
         })
@@ -195,6 +215,8 @@ def _build_workbench_payload(
 
     return {
         "live_mode": live_mode,
+        # Per-process secret for the local live server's write endpoints; never in offline files.
+        "api_token": api_token if live_mode else "",
         "generated_date": date.today().strftime("%b %-d, %Y"),
         "manuscript_name": manuscript_name,
         "manuscript_root": manuscript.root_path,
@@ -216,6 +238,7 @@ def render_html_report(
     rewrites: dict[str, Any] | None = None,
     baseline: dict[str, Any] | None = None,
     live_mode: bool = False,
+    api_token: str = "",
 ) -> str:
     """Render the intuitive, interactive Review Workbench HTML."""
     payload = _build_workbench_payload(
@@ -225,6 +248,7 @@ def render_html_report(
         rewrites=rewrites,
         baseline=baseline,
         live_mode=live_mode,
+        api_token=api_token,
     )
     data_js = _safe_json_for_script(payload)
     title = htmllib.escape(f"Prose Review Workbench — {payload['manuscript_name']}")
@@ -488,31 +512,77 @@ let state = {{
   diffView: {{}},  // id -> bool
 }};
 
-// Restore any unsaved offline edits from localStorage
-try {{
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{{}}');
-  if (saved && typeof saved === 'object') state.decisions = saved;
-}} catch (e) {{}}
+// Restore any unsaved offline edits from localStorage. In live mode the server is the
+// only source of truth, so stale browser state can never mask what Apply would write.
+if (!DATA.live_mode) {{
+  try {{
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{{}}');
+    if (saved && typeof saved === 'object') {{
+      // Keep a saved decision only if it was made against this paragraph's current text.
+      const hashes = {{}};
+      const anchors = {{}};
+      for (const it of DATA.items) {{ hashes[it.id] = it.content_hash; anchors[it.id] = it; }}
+      for (const [id, d] of Object.entries(saved)) {{
+        if (d && d.hash && hashes[id] && d.hash === hashes[id] && anchorOk(d, anchors[id])) state.decisions[id] = d;
+      }}
+    }}
+  }} catch (e) {{}}
+}}
 
 // Seed from persisted server/file rewrites if user hasn't overridden locally
 for (const it of DATA.items) {{
   if (!state.decisions[it.id]) {{
     if (it.decision === 'custom') state.decisions[it.id] = {{ action: 'custom', text: it.user_text }};
+    else if (it.decision === 'accepted') state.decisions[it.id] = {{ action: 'accepted', text: it.user_text }};
     else if (it.decision === 'dismissed') state.decisions[it.id] = {{ action: 'dismissed', text: '' }};
     else if (it.decision === 'applied') state.decisions[it.id] = {{ action: 'applied', text: it.user_text }};
   }}
   if (it.suggested_text) state.diffView[it.id] = true;
 }}
 
+// Decisions made on this page are bound to the text they were made against.
+function stampHashes() {{
+  for (const [id, d] of Object.entries(state.decisions)) {{
+    if (d && !d.hash) {{
+      const it = DATA.items.find(x => x.id === id);
+      if (it) {{ d.hash = it.content_hash; d.anchor = it.anchor; }}
+    }}
+  }}
+}}
+
 function persistLocal() {{
+  stampHashes();
   try {{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state.decisions)); }} catch (e) {{}}
 }}
 
-function toast(msg) {{
+let toastTimer = null;
+function toast(msg, ms) {{
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 2600);
+  // One timer at a time: an earlier short toast must not hide a later long notice.
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms || 2600);
+}}
+
+// Same rule as the server's anchor_matches: text unique then and now needs no position
+// proof; text repeated then or now must match the exact file state and index.
+function anchorOk(d, it) {{
+  const s = d.anchor, c = it.anchor;
+  const curDup = !!(c && c.dup);
+  if (!s) return !curDup;
+  if (c && s.file && c.file && s.file !== c.file) return false;  // IDs renumber across files
+  if (!s.dup && !curDup) return true;
+  return !!c && s.seq === c.seq && s.ord === c.ord;
+}}
+
+// What the Apply button tells the author for a server result (pure, testable).
+function applyResultUi(res) {{
+  if (!res.paragraphs_applied) {{
+    return {{ msg: res.hint || 'Nothing was applied: no approved edit matched the current manuscript. Reload the page.', ms: 8000, reloadMs: 0 }};
+  }}
+  const msg = `Applied ${{res.paragraphs_applied}} rewrite(s)!${{res.hint ? ' ' + res.hint : ''}} Reloading fresh scan...`;
+  return {{ msg, ms: res.hint ? 8000 : 2600, reloadMs: res.hint ? 8000 : 900 }};
 }}
 
 function esc(s) {{
@@ -796,6 +866,7 @@ function renderCards() {{
             <button class="btn btn-save" data-save="${{it.id}}" type="button">Save My Rewrite</button>
             <button class="btn" data-check="${{it.id}}" type="button">Check My Rewrite</button>
             <button class="btn btn-ghost" data-dismiss="${{it.id}}" type="button">Keep Original</button>
+            <button class="btn btn-ghost" data-rulevoice="${{it.id}}" type="button" title="Keep this, and stop flagging this phrase anywhere in the book">Rule as Author Voice</button>
           </div>
         </div>
       </div>
@@ -814,19 +885,45 @@ function getDraftText(id) {{
   return (dec && dec.text) || (it && it.suggested_text) || (it && it.original_text) || '';
 }}
 
-async function saveDecisionRemote(id, action, text) {{
-  if (!DATA.live_mode) return;
+async function apiPost(path, body) {{
+  let resp;
+  try {{
+    resp = await fetch(path, {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'X-Workbench-Token': DATA.api_token }},
+      body: JSON.stringify(body || {{}}),
+    }});
+  }} catch (e) {{
+    return {{ error: 'Server unreachable', _status: 0 }};
+  }}
+  let data = {{}};
+  try {{ data = await resp.json(); }} catch (e) {{ data = {{ error: 'Bad response from server' }}; }}
+  data._status = resp.status;
+  return data;
+}}
+
+// Returns true when the server recorded the decision. On a gate failure the author can
+// approve anyway only by confirming and giving a reason; otherwise the local decision is undone.
+async function saveDecisionRemote(id, action, text, prev) {{
+  if (!DATA.live_mode) return true;
   const it = DATA.items.find(x => x.id === id);
-  await fetch('/api/decision', {{
-    method: 'POST',
-    headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{
-      paragraph_id: id,
-      original_hash: it.content_hash,
-      action,
-      proposed_text: text,
-    }}),
-  }});
+  const body = {{ paragraph_id: id, original_hash: it.content_hash, anchor: it.anchor, action, proposed_text: text }};
+  let res = await apiPost('/api/decision', body);
+  if (res._status === 422 && res.gate_failed) {{
+    const fails = ((res.verification || {{}}).hard_failures || []).join('\\n - ');
+    if (confirm('This rewrite FAILED the verification gate:\\n - ' + fails + '\\n\\nApprove it anyway?')) {{
+      const reason = (prompt('Reason for approving despite the gate failure (recorded):') || '').trim();
+      if (reason) res = await apiPost('/api/decision', {{ ...body, force: true, force_reason: reason }});
+    }}
+  }}
+  if (res._status !== 200 || res.error) {{
+    // Roll back to the last decision the server actually holds.
+    if (prev === undefined) delete state.decisions[id]; else state.decisions[id] = prev;
+    persistLocal();
+    toast('Not saved: ' + (res.error || 'request refused'));
+    return false;
+  }}
+  return true;
 }}
 
 async function checkRewrite(id) {{
@@ -839,11 +936,8 @@ async function checkRewrite(id) {{
     return;
   }}
   if (DATA.live_mode) {{
-    const res = await fetch('/api/check-rewrite', {{
-      method: 'POST',
-      headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ paragraph_id: id, proposed_text: text }}),
-    }}).then(r => r.json());
+    const res = await apiPost('/api/check-rewrite', {{ paragraph_id: id, proposed_text: text }});
+    if (res.error) {{ box.className = 'check-box show fail'; box.textContent = 'Error: ' + res.error; return; }}
     if (!res.passed) {{
       box.className = 'check-box show fail';
       box.textContent = 'Needs tweak: ' + (res.hard_failures || []).join(' · ');
@@ -877,10 +971,11 @@ function wireCardEvents() {{
   document.querySelectorAll('[data-undo]').forEach(btn => {{
     btn.addEventListener('click', async () => {{
       const id = btn.dataset.undo;
+      const prev = state.decisions[id];
       delete state.decisions[id];
       delete state.expandedDone[id];
       persistLocal();
-      await saveDecisionRemote(id, 'undo', '');
+      if (!(await saveDecisionRemote(id, 'undo', '', prev))) {{ updateProgress(); renderCards(); return; }}
       updateProgress();
       renderCards();
       toast('Reopened passage for review.');
@@ -903,10 +998,11 @@ function wireCardEvents() {{
     btn.addEventListener('click', async () => {{
       const id = btn.dataset.accept;
       const it = DATA.items.find(x => x.id === id);
+      const prev = state.decisions[id];
       state.decisions[id] = {{ action: 'accepted', text: it.suggested_text }};
       delete state.expandedDone[id];
       persistLocal();
-      await saveDecisionRemote(id, 'accepted', it.suggested_text);
+      if (!(await saveDecisionRemote(id, 'accepted', it.suggested_text, prev))) {{ updateProgress(); renderCards(); return; }}
       updateProgress();
       if (state.viewMode === 'one' && !state.hideDone) {{
         const list = filteredItems();
@@ -934,10 +1030,11 @@ function wireCardEvents() {{
         toast('Make an edit in the box first, or click Keep Original.');
         return;
       }}
+      const prev = state.decisions[id];
       state.decisions[id] = {{ action: 'custom', text }};
       delete state.expandedDone[id];
       persistLocal();
-      await saveDecisionRemote(id, 'custom', text);
+      if (!(await saveDecisionRemote(id, 'custom', text, prev))) {{ updateProgress(); renderCards(); return; }}
       updateProgress();
       if (state.viewMode === 'one' && !state.hideDone) {{
         const list = filteredItems();
@@ -948,6 +1045,20 @@ function wireCardEvents() {{
     }});
   }});
 
+  document.querySelectorAll('[data-rulevoice]').forEach(btn => {{
+    btn.addEventListener('click', async () => {{
+      const id = btn.dataset.rulevoice;
+      if (!DATA.live_mode) {{ toast('Rule as Author Voice needs the live workbench (novel_smell.py serve).'); return; }}
+      const prev = state.decisions[id];
+      state.decisions[id] = {{ action: 'dismissed', text: '' }};
+      persistLocal();
+      if (!(await saveDecisionRemote(id, 'rule_voice', '', prev))) {{ updateProgress(); renderCards(); return; }}
+      updateProgress();
+      renderCards();
+      toast('Ruled as author voice: similar passages will stop being flagged after the next scan.');
+    }});
+  }});
+
   document.querySelectorAll('[data-check]').forEach(btn => {{
     btn.addEventListener('click', () => checkRewrite(btn.dataset.check));
   }});
@@ -955,10 +1066,11 @@ function wireCardEvents() {{
   document.querySelectorAll('[data-dismiss]').forEach(btn => {{
     btn.addEventListener('click', async () => {{
       const id = btn.dataset.dismiss;
+      const prev = state.decisions[id];
       state.decisions[id] = {{ action: 'dismissed', text: '' }};
       delete state.expandedDone[id];
       persistLocal();
-      await saveDecisionRemote(id, 'dismissed', '');
+      if (!(await saveDecisionRemote(id, 'dismissed', '', prev))) {{ updateProgress(); renderCards(); return; }}
       updateProgress();
       if (state.viewMode === 'one' && !state.hideDone) {{
         const list = filteredItems();
@@ -1071,13 +1183,17 @@ function setViewMode(mode) {{
 }}
 
 function buildExportPayload() {{
+  stampHashes();
   const decisions = [];
   for (const it of DATA.items) {{
     const d = state.decisions[it.id];
     if (!d || d.action === 'pending' || d.action === 'applied') continue;
+    if (d.hash !== it.content_hash) continue;  // made against other text: never export
+    if (!anchorOk(d, it)) continue;
     decisions.push({{
       paragraph_id: it.id,
-      original_hash: it.content_hash,
+      original_hash: d.hash,
+      anchor: d.anchor,
       action: d.action,
       proposed_text: d.text || '',
     }});
@@ -1122,11 +1238,13 @@ document.getElementById('btnExport').addEventListener('click', () => {{
 }});
 
 document.getElementById('btnApplyLive').addEventListener('click', async () => {{
-  if (!confirm('Apply all accepted and custom rewrites to your manuscript? (A backup will be saved automatically.)')) return;
-  const res = await fetch('/api/apply', {{ method: 'POST' }}).then(r => r.json());
+  if (!confirm('Apply the rewrites YOU approved (accepted or custom) to your manuscript? Unreviewed suggestions are never applied. (A backup will be saved automatically.)')) return;
+  const res = await apiPost('/api/apply', {{}});
   if (res.error) {{ toast('Error: ' + res.error); return; }}
-  toast(`Applied ${{res.paragraphs_applied}} rewrite(s)! Reloading fresh scan...`);
-  setTimeout(() => location.reload(), 900);
+  // Orphan notices are reported once, so leave time to read them before reloading.
+  const ui = applyResultUi(res);
+  toast(ui.msg, ui.ms);
+  if (ui.reloadMs) setTimeout(() => location.reload(), ui.reloadMs);
 }});
 
 // Populate chapter dropdown

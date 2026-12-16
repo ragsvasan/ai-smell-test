@@ -8,7 +8,7 @@
     "antithesis_per_1000w_warn": 2.0,
     "tricolon_per_1000w_warn": 2.5,
     "burstiness_std_dev_min": 3.8,
-    "paragraph_uniformity_cv": 0.30,
+    "paragraph_uniformity_cv": 0.3,
     "nominalization_ratio_warn": 0.085,
     "echo_min_chapters": 3,
     "echo_min_count": 4
@@ -35,7 +35,7 @@
     {
       "id": "nf_dash_antithesis",
       "name": "Dash-Pivot Antithesis",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "\\b(it|this|that|they|we)\\s+(isn['’]t|wasn['’]t|aren['’]t|is not|was not|are not)\\s+[^.!?\\n]{2,55}[—–-]\\s*(it|this|that|they|we)['’]?(s|re| was| were)?\\b",
       "flags": "gi",
       "message": "Modern LLM negation-pivot ('It isn't X—it's Y'). Assert the positive claim directly."
@@ -43,7 +43,7 @@
     {
       "id": "nf_soft_dash_negation",
       "name": "Soft Dash-Negation Pivot",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "[—–]\\s*not\\s+[^.!?\\n]{2,45},\\s*(?:just|only|simply|merely|something|a|the)\\b",
       "flags": "gi",
       "message": "Modern LLM softened contrast ('— not X, just Y'). Cut the negated foil and state the claim directly."
@@ -51,7 +51,7 @@
     {
       "id": "nf_not_merely_pivot",
       "name": "Not-Merely Escalation",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "\\b(more than just|not merely|far more than|goes far beyond|isn['’]t simply|is not simply)\\b",
       "flags": "gi",
       "message": "Escalatory AI framing ('more than just X'). Show the substance rather than hyping its significance."

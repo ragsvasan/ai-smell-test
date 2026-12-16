@@ -50,6 +50,7 @@ class Scene:
     title: str
     file_path: str
     paragraphs: list[Paragraph] = field(default_factory=list)
+    craft_notes: str = ""
 
     @property
     def word_count(self) -> int:
@@ -78,6 +79,9 @@ class Manuscript:
     root_path: str
     files: list[str]
     chapters: list[Chapter]
+    source_mode: str = "file"
+    source_warnings: list[str] = field(default_factory=list)
+    compiled_files: list[str] = field(default_factory=list)
 
     @property
     def scenes(self) -> list[Scene]:
@@ -113,53 +117,209 @@ def _dialogue_ratio(text: str) -> float:
     return q_words / total
 
 
-def discover_files(target: Path) -> list[Path]:
-    """Discover readable .md/.txt manuscript files in natural chapter/reading order.
+class SourceAmbiguityError(ValueError):
+    """A directory holds more than one copy of the book and no manifest says which is canonical."""
 
-    First-class support for structured novel workspaces: if `target` contains
-    `notes/presented-order.json` + `drafts/` (or `manuscript/*.md`), automatically
-    resolves canonical source files in true reading order instead of mixing notes,
-    character sheets, and compiled `full-manuscript.md`.
+
+SOURCE_CHOICES = ("auto", "drafts", "manuscript", "compiled")
+_SKIP_DIRS = {
+    "_to_delete", "parked", "archive", "archived", "backup", "backups",
+    "node_modules", "__pycache__", "notes", "characters", "outline", "pitch",
+    "data", "panel-excerpts", "panel-out", "panel-send", "fidelity-packets", "fidelity-out",
+}
+
+
+@dataclass
+class SourcePlan:
+    mode: str
+    files: list[Path]
+    # Optional chapter grouping from a manifest: [(chapter_title, [scene files])]
+    groups: list[tuple[str, list[Path]]] | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _saved_source(target: Path) -> str | None:
+    """Source choice persisted by `scan --source` (see ProjectState.save_source)."""
+    cfg = target / ".ai-smell" / "source.json"
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    val = data.get("source") if isinstance(data, dict) else None
+    return val if val in SOURCE_CHOICES else None
+
+
+def _manifest_groups(target: Path) -> list[tuple[str, list[Path]]] | None:
+    """Reading order from notes/presented-order-source.json (hand-edited source) or
+    notes/presented-order.json (generated record). Returns None if neither is usable."""
+    drafts = target / "drafts"
+    notes = target / "notes"
+
+    root = target.resolve()
+    seen: set[Path] = set()
+
+    def resolve(name: str) -> Path | None:
+        name = (name or "").strip()
+        if not name:
+            return None
+        for cand in (target / name, drafts / Path(name).name):
+            try:
+                real = cand.resolve()
+            except OSError:
+                continue
+            # Never let a manifest pull in (and later patch) a file outside the project.
+            if real.is_file() and real.is_relative_to(root):
+                if real in seen:
+                    return None  # listed twice: parse it once
+                seen.add(real)
+                return real
+        return None
+
+    src = notes / "presented-order-source.json"
+    if src.is_file():
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            groups: list[tuple[str, list[Path]]] = []
+            for part in data.get("parts", []):
+                for ch in part.get("chapters", []):
+                    files = [resolve(sc.get("file", "")) for sc in ch.get("scenes", []) if isinstance(sc, dict)]
+                    files = [f for f in files if f]
+                    if files:
+                        groups.append((ch.get("title") or ch.get("_working_label") or "", files))
+            if groups:
+                return groups
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+
+    rec = notes / "presented-order.json"
+    if rec.is_file():
+        try:
+            data = json.loads(rec.read_text(encoding="utf-8"))
+            groups = []
+            entries = data if isinstance(data, list) else data.get("scenes", data.get("order", []))
+            for entry in entries:
+                if isinstance(entry, str):
+                    f = resolve(entry)
+                    if f:
+                        groups.append(("", [f]))
+                elif isinstance(entry, dict):
+                    names = entry.get("files") or [entry.get("file") or entry.get("draft") or entry.get("path") or ""]
+                    files = [f for f in (resolve(n) for n in names) if f]
+                    if files:
+                        groups.append((entry.get("title") or "", files))
+            if groups:
+                return groups
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+    return None
+
+
+def _md_files(folder: Path) -> list[Path]:
+    files = [p for p in folder.glob("*") if p.is_file() and p.suffix.lower() in {".md", ".txt"}
+             and not p.name.startswith((".", "_"))]
+    return sorted(files, key=_natural_key)
+
+
+def _compiled_copies(target: Path) -> list[Path]:
+    return sorted(p for p in target.glob("full-manuscript*.md") if p.is_file())
+
+
+def compiled_reason(path: Path) -> str | None:
+    """Why `path` is a generated build artifact (editing it would be lost on rebuild), or None."""
+    path = path.resolve()
+    project = path.parent
+    if path.parent.name == "manuscript":
+        project = path.parent.parent
+        if (project / "notes" / "presented-order-source.json").is_file():
+            return "manuscript/ chapters are built from drafts/ by the project's build step"
+        return None
+    if path.name.startswith("full-manuscript") and ((project / "drafts").is_dir() or (project / "manuscript").is_dir()):
+        return "full-manuscript*.md is compiled from the project's chapter/scene sources"
+    return None
+
+
+def resolve_sources(target: Path, source: str | None = None) -> SourcePlan:
+    """Decide which files ARE the book. Never mix copies of the same text.
+
+    auto: a reading-order manifest + drafts/ wins; otherwise a directory holding more than
+    one copy (drafts/, manuscript/, full-manuscript*.md) is refused with SourceAmbiguityError
+    until the author picks one with --source.
     """
     if target.is_file():
-        return [target]
+        warnings = []
+        reason = compiled_reason(target)
+        if reason:
+            warnings.append(f"{target.name} is a generated file ({reason}); edits to it are lost on rebuild.")
+        return SourcePlan("file", [target], None, warnings)
     if not target.is_dir():
         raise FileNotFoundError(f"Manuscript path not found: {target}")
 
-    # Structured novel project directory support (e.g. ~/novel/novel1)
-    pres_order = target / "notes" / "presented-order.json"
-    drafts_dir = target / "drafts"
-    if pres_order.exists() and drafts_dir.is_dir():
-        try:
-            pdata = json.loads(pres_order.read_text(encoding="utf-8"))
-            entries = pdata if isinstance(pdata, list) else pdata.get("scenes", pdata.get("order", []))
-            ordered_files: list[Path] = []
-            seen_paths: set[Path] = set()
-            for entry in entries:
-                fname = entry if isinstance(entry, str) else (entry.get("file") or entry.get("draft") or entry.get("path") or "")
-                if not fname:
-                    continue
-                cand = (target / fname) if (target / fname).exists() else (drafts_dir / Path(fname).name)
-                if cand.is_file() and cand not in seen_paths:
-                    ordered_files.append(cand)
-                    seen_paths.add(cand)
-            if ordered_files:
-                return ordered_files
-        except Exception:
-            pass
+    choice = source or _saved_source(target) or "auto"
+    if choice not in SOURCE_CHOICES:
+        raise ValueError(f"Unknown source '{choice}'. Choose one of: {', '.join(SOURCE_CHOICES)}")
+    drafts, manu = target / "drafts", target / "manuscript"
+    compiled = _compiled_copies(target)
+    groups = _manifest_groups(target) if drafts.is_dir() else None
+
+    if choice == "drafts":
+        if groups:
+            return SourcePlan("drafts", [f for _, fs in groups for f in fs], groups)
+        files = _md_files(drafts) if drafts.is_dir() else []
+        if not files:
+            raise FileNotFoundError(f"No drafts found under {drafts}")
+        return SourcePlan("drafts", files, None, [
+            "No reading-order manifest (notes/presented-order-source.json): drafts are read in filename order."
+        ])
+    if choice == "manuscript":
+        files = _md_files(manu) if manu.is_dir() else []
+        if not files:
+            raise FileNotFoundError(f"No chapter files found under {manu}")
+        warns = []
+        if drafts.is_dir():
+            warns.append("drafts/ also exists and will NOT be updated by edits to manuscript/; sync it separately.")
+        return SourcePlan("manuscript", files, None, warns)
+    if choice == "compiled":
+        if not compiled:
+            raise FileNotFoundError(f"No full-manuscript*.md in {target}")
+        if len(compiled) > 1:
+            raise SourceAmbiguityError(
+                f"{len(compiled)} compiled copies in {target} ({', '.join(p.name for p in compiled)}); "
+                "point the tool at the one you mean."
+            )
+        return SourcePlan("compiled", compiled, None, [
+            f"{compiled[0].name} is generated; edits to it are lost on rebuild unless synced back."
+        ])
+
+    # auto
+    if groups:
+        return SourcePlan("drafts", [f for _, fs in groups for f in fs], groups)
+    copies = [name for name, present in (
+        ("drafts/", drafts.is_dir() and bool(_md_files(drafts))),
+        ("manuscript/", manu.is_dir() and bool(_md_files(manu))),
+        ("full-manuscript*.md", bool(compiled)),
+    ) if present]
+    if len(compiled) > 1 and not (drafts.is_dir() or manu.is_dir()):
+        raise SourceAmbiguityError(
+            f"{target} holds {len(compiled)} compiled copies ({', '.join(p.name for p in compiled)}); "
+            "point the tool at the one file you mean."
+        )
+    if len(copies) > 1:
+        raise SourceAmbiguityError(
+            f"{target} holds {len(copies)} copies of the book ({', '.join(copies)}) and no reading-order "
+            "manifest (notes/presented-order-source.json). Re-run scan with "
+            "--source drafts|manuscript|compiled to say which one is canonical."
+        )
+    if copies == ["drafts/"]:
+        return SourcePlan("drafts", _md_files(drafts), None)
+    if copies == ["manuscript/"]:
+        return SourcePlan("manuscript", _md_files(manu), None)
 
     found: list[Path] = []
-    skip_dirs = {
-        "_to_delete", "parked", "archive", "archived", "backup", "backups",
-        "node_modules", "__pycache__", "notes", "characters", "outline", "pitch",
-        "data", "panel-excerpts", "panel-out", "panel-send", "fidelity-packets", "fidelity-out",
-    }
     for p in target.rglob("*"):
         if not p.is_file():
             continue
-        # Skip hidden/underscore dirs/files (like .ai-smell, .git, _to_delete) and parked/backup dirs
         rel_parts = p.relative_to(target).parts
-        if any(part.startswith(".") or part.startswith("_") or part.lower() in skip_dirs for part in rel_parts[:-1]):
+        if any(part.startswith(".") or part.startswith("_") or part.lower() in _SKIP_DIRS for part in rel_parts[:-1]):
             continue
         if p.name.startswith(".") or p.name.startswith("_"):
             continue
@@ -168,15 +328,78 @@ def discover_files(target: Path) -> list[Path]:
         if p.name.endswith(".bak") or "smell-report" in p.name.lower():
             continue
         found.append(p)
-
-    # Sort by directory path then natural filename
     found.sort(key=lambda p: ([s.lower() for s in p.parent.parts], _natural_key(p)))
     if not found:
         raise FileNotFoundError(f"No .md or .txt files found under {target}")
-    return found
+    return SourcePlan("directory", found, None)
 
 
-def _extract_blocks(text: str) -> list[tuple[str, int, int, int, int, str]]:
+def discover_files(target: Path) -> list[Path]:
+    """Files that make up the book (see resolve_sources)."""
+    return resolve_sources(target).files
+
+
+_HEADNOTE_RULE_RE = re.compile(r"^---[ \t]*$")
+# Emphasized note paragraph: *italic*, **bold**, ***both***, or _underscore_ forms.
+_ITALIC_LINE_RE = re.compile(r"^(?:\*{1,3}(?![\s*])|_{1,3}(?![\s_]))")
+# A paragraph whose first character is a letter, digit, or opening quote reads as story prose;
+# headnote paragraphs open with emphasis or a symbol (*, _, **, ⚠, [, -, etc.).
+_PROSE_START_RE = re.compile(r"^(?:[A-Za-z0-9]|[\"“‘'])")
+_ENDS_TALLY_RE = re.compile(r"^\*Ends\.[^\n]*\*$")
+# Lines that are never author prose: markdown tables, footnote definitions, blockquotes.
+NON_PROSE_LINE_RE = re.compile(r"^(?:\|.*\|\s*$|\[\^[^\]]+\]:|>)")
+
+
+def split_headnote(text: str, always: bool = False) -> tuple[int, int, str, list[str]] | None:
+    """Detect a craft headnote: headings + italic notes above a lone `---` rule.
+
+    Returns (body_char_offset, body_line_index, notes_text, headings) or None. Strict on
+    purpose: every paragraph above the rule must be a heading or an italic note, so an
+    ordinary chapter that uses `---` as a scene break is never mistaken for one.
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() == "---":
+        return None  # YAML frontmatter, handled separately
+    offset = 0
+    para_first: list[str] = []
+    in_para = False
+    headings: list[str] = []
+    notes: list[str] = []
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if _HEADNOTE_RULE_RE.match(stripped):
+            first_note = next((f for f in para_first if not MD_HEADING_RE.match(f)), None)
+            if always and first_note is not None and _PROSE_START_RE.match(first_note):
+                # A paragraph above the rule starts like story prose (letter, digit, quote):
+                # this draft has no headnote and uses `---` as a scene break. Keep its prose.
+                return None
+            if always:
+                # Project convention (drafts/ built by a manuscript tool): everything above the
+                # first lone `---` is the headnote, exactly as the build step strips it.
+                return offset + len(line), idx + 1, "\n".join(notes).strip(), headings
+            if not notes:
+                return None
+            if not all(MD_HEADING_RE.match(f) or _ITALIC_LINE_RE.match(f) for f in para_first):
+                return None
+            return offset + len(line), idx + 1, "\n".join(notes).strip(), headings
+        if not stripped:
+            in_para = False
+        else:
+            if not in_para:
+                para_first.append(stripped)
+                in_para = True
+            if MD_HEADING_RE.match(stripped):
+                headings.append(stripped.lstrip("#").strip())
+                in_para = False
+            else:
+                notes.append(stripped)
+        offset += len(line)
+        if idx > 400 and not always:
+            return None
+    return None
+
+
+def _extract_blocks(text: str, headnote_always: bool = False) -> list[tuple[str, int, int, int, int, str]]:
     """Split file text into typed blocks with exact char & line offsets.
 
     Returns list of (kind, char_start, char_end, line_start, line_end, block_text)
@@ -188,6 +411,16 @@ def _extract_blocks(text: str) -> list[tuple[str, int, int, int, int, str]]:
     i = 0
     offset = 0
     n = len(lines)
+
+    # Craft headnote above a lone `---`: never prose, never patched. Its headings are kept as
+    # structure and its notes as scene metadata ('headnote' block).
+    hn = split_headnote(text, always=headnote_always)
+    if hn is not None:
+        body_offset, body_line, notes_text, headings = hn
+        for h in headings[:1]:
+            blocks.append(("chapter_heading", 0, 0, 1, 1, h))
+        blocks.append(("headnote", 0, body_offset, 1, body_line, notes_text))
+        i, offset = body_line, body_offset
 
     # Skip YAML frontmatter at top of file
     if n >= 2 and lines[0].strip() == "---":
@@ -214,6 +447,9 @@ def _extract_blocks(text: str) -> list[tuple[str, int, int, int, int, str]]:
         raw = "".join(buf_lines)
         # Trim trailing newline(s) from the tracked span so replacement stays clean
         trimmed = raw.rstrip("\r\n")
+        if trimmed.strip() and _ENDS_TALLY_RE.match(trimmed.strip()):
+            buf_lines.clear()  # drafts' closing word tally (*Ends. 2,571 words.*): build metadata, not prose
+            return
         if trimmed.strip():
             blocks.append((
                 "prose",
@@ -249,6 +485,12 @@ def _extract_blocks(text: str) -> list[tuple[str, int, int, int, int, str]]:
             continue
 
         if not stripped:
+            flush_prose(offset, line_num - 1)
+            offset += line_len
+            i += 1
+            continue
+
+        if NON_PROSE_LINE_RE.match(stripped):
             flush_prose(offset, line_num - 1)
             offset += line_len
             i += 1
@@ -297,102 +539,128 @@ def _extract_blocks(text: str) -> list[tuple[str, int, int, int, int, str]]:
     return blocks
 
 
-def parse_manuscript(target: str | Path) -> Manuscript:
-    """Parse a single text/markdown manuscript or a directory of chapter files."""
+def parse_manuscript(target: str | Path, source: str | None = None) -> Manuscript:
+    """Parse a single text/markdown manuscript or a directory of chapter/scene files."""
     target_path = Path(target).expanduser().resolve()
-    files = discover_files(target_path)
+    plan = resolve_sources(target_path, source)
 
     chapters: list[Chapter] = []
     global_para_idx = 0
 
-    for file_path in files:
-        raw_text = file_path.read_text(encoding="utf-8", errors="replace")
-        blocks = _extract_blocks(raw_text)
-        if not blocks:
-            continue
+    def start_chapter(title: str, file_path: Path) -> Chapter:
+        ch_idx = len(chapters) + 1
+        ch = Chapter(id=f"ch{ch_idx:02d}", index=ch_idx, title=title, file_path=str(file_path))
+        chapters.append(ch)
+        return ch
 
-        # Does this file contain explicit chapter headings?
-        has_chapter_headings = any(b[0] == "chapter_heading" for b in blocks)
+    def start_scene(ch: Chapter, file_path: Path, title: str = "") -> Scene:
+        sc_idx = len(ch.scenes) + 1
+        sc = Scene(id=f"{ch.id}:s{sc_idx:02d}", chapter_id=ch.id, title=title or f"Scene {sc_idx}",
+                   file_path=str(file_path))
+        ch.scenes.append(sc)
+        return sc
 
-        current_chapter: Chapter | None = None
-        current_scene: Scene | None = None
+    def add_para(ch: Chapter, sc: Scene, file_path: Path, c_start: int, c_end: int,
+                 l_start: int, l_end: int, content: str) -> None:
+        nonlocal global_para_idx
+        global_para_idx += 1
+        p_idx = len(sc.paragraphs) + 1
+        sc.paragraphs.append(Paragraph(
+            id=f"{sc.id}:p{p_idx:03d}",
+            chapter_id=ch.id,
+            scene_id=sc.id,
+            index_in_scene=p_idx,
+            index_global=global_para_idx,
+            file_path=str(file_path),
+            char_start=c_start,
+            char_end=c_end,
+            line_start=l_start,
+            line_end=l_end,
+            text=content,
+            word_count=len(content.split()),
+            content_hash=_sha256(content),
+            is_dialogue_heavy=estimate_dialogue_ratio(content) >= 0.45,
+        ))
 
-        def start_chapter(title: str) -> Chapter:
-            ch_idx = len(chapters) + 1
-            ch_id = f"ch{ch_idx:02d}"
-            ch = Chapter(id=ch_id, index=ch_idx, title=title, file_path=str(file_path))
-            chapters.append(ch)
-            return ch
+    def read_blocks(file_path: Path) -> list[tuple[str, int, int, int, int, str]]:
+        # The drafts/ headnote convention applies to a draft scanned on its own, too, so a
+        # directory scan and a single-file scan see the same prose.
+        in_project_drafts = (
+            file_path.parent.name == "drafts" and (file_path.parent.parent / "notes").is_dir()
+        )
+        return _extract_blocks(
+            file_path.read_text(encoding="utf-8", errors="replace"),
+            headnote_always=(plan.mode == "drafts" or in_project_drafts),
+        )
 
-        def start_scene(ch: Chapter, title: str = "") -> Scene:
-            sc_idx = len(ch.scenes) + 1
-            sc_id = f"{ch.id}:s{sc_idx:02d}"
-            sc = Scene(
-                id=sc_id,
-                chapter_id=ch.id,
-                title=title or f"Scene {sc_idx}",
-                file_path=str(file_path),
-            )
-            ch.scenes.append(sc)
-            return sc
+    if plan.groups:
+        # Manifest mode: chapters come from the reading order, each file is a scene.
+        for ch_title, files in plan.groups:
+            chapter: Chapter | None = None
+            for file_path in files:
+                blocks = read_blocks(file_path)
+                heading = next((b[5] for b in blocks if b[0] == "chapter_heading"), "")
+                notes = next((b[5] for b in blocks if b[0] == "headnote"), "")
+                if chapter is None:
+                    chapter = start_chapter(ch_title or heading or file_path.stem, file_path)
+                scene = start_scene(chapter, file_path, heading or file_path.stem)
+                scene.craft_notes = notes
+                for kind, c_start, c_end, l_start, l_end, content in blocks:
+                    if kind == "scene_break" and scene.paragraphs:
+                        scene = start_scene(chapter, file_path, content)
+                        scene.craft_notes = notes
+                    elif kind == "prose":
+                        add_para(chapter, scene, file_path, c_start, c_end, l_start, l_end, content)
+    else:
+        for file_path in plan.files:
+            blocks = read_blocks(file_path)
+            if not blocks:
+                continue
+            notes = next((b[5] for b in blocks if b[0] == "headnote"), "")
+            has_chapter_headings = any(b[0] == "chapter_heading" for b in blocks)
+            current_chapter: Chapter | None = None
+            current_scene: Scene | None = None
+            if not has_chapter_headings or blocks[0][0] != "chapter_heading":
+                default_title = file_path.stem.replace("_", " ").replace("-", " ").strip()
+                current_chapter = start_chapter(default_title, file_path)
+                current_scene = start_scene(current_chapter, file_path)
+                current_scene.craft_notes = notes
+            for kind, c_start, c_end, l_start, l_end, content in blocks:
+                if kind == "headnote":
+                    continue
+                if kind == "chapter_heading":
+                    if current_chapter and not current_chapter.paragraphs and current_chapter.file_path == str(file_path):
+                        current_chapter.title = content
+                        if not current_chapter.scenes:
+                            current_scene = start_scene(current_chapter, file_path)
+                    else:
+                        current_chapter = start_chapter(content, file_path)
+                        current_scene = start_scene(current_chapter, file_path)
+                    if current_scene is not None and not current_scene.craft_notes:
+                        current_scene.craft_notes = notes
+                elif kind == "scene_break":
+                    if current_chapter is None:
+                        current_chapter = start_chapter(file_path.stem, file_path)
+                    if current_scene and current_scene.paragraphs:
+                        current_scene = start_scene(current_chapter, file_path, title=content)
+                    elif current_scene and content:
+                        current_scene.title = content
+                elif kind == "prose":
+                    if current_chapter is None:
+                        current_chapter = start_chapter(file_path.stem, file_path)
+                    if current_scene is None:
+                        current_scene = start_scene(current_chapter, file_path)
+                    add_para(current_chapter, current_scene, file_path, c_start, c_end, l_start, l_end, content)
 
-        if not has_chapter_headings or blocks[0][0] != "chapter_heading":
-            default_title = file_path.stem.replace("_", " ").replace("-", " ").strip()
-            current_chapter = start_chapter(default_title)
-            current_scene = start_scene(current_chapter)
-
-        for kind, c_start, c_end, l_start, l_end, content in blocks:
-            if kind == "chapter_heading":
-                # If the initial default chapter has zero prose, replace its title cleanly
-                if current_chapter and not current_chapter.paragraphs and current_chapter.file_path == str(file_path):
-                    current_chapter.title = content
-                    if not current_chapter.scenes:
-                        current_scene = start_scene(current_chapter)
-                else:
-                    current_chapter = start_chapter(content)
-                    current_scene = start_scene(current_chapter)
-            elif kind == "scene_break":
-                if current_chapter is None:
-                    current_chapter = start_chapter(file_path.stem)
-                # Avoid creating empty scene before any prose
-                if current_scene and current_scene.paragraphs:
-                    current_scene = start_scene(current_chapter, title=content)
-                elif current_scene and content:
-                    current_scene.title = content
-            elif kind == "prose":
-                if current_chapter is None:
-                    current_chapter = start_chapter(file_path.stem)
-                if current_scene is None:
-                    current_scene = start_scene(current_chapter)
-                global_para_idx += 1
-                p_idx = len(current_scene.paragraphs) + 1
-                p_id = f"{current_scene.id}:p{p_idx:03d}"
-                wc = len(content.split())
-                para = Paragraph(
-                    id=p_id,
-                    chapter_id=current_chapter.id,
-                    scene_id=current_scene.id,
-                    index_in_scene=p_idx,
-                    index_global=global_para_idx,
-                    file_path=str(file_path),
-                    char_start=c_start,
-                    char_end=c_end,
-                    line_start=l_start,
-                    line_end=l_end,
-                    text=content,
-                    word_count=wc,
-                    content_hash=_sha256(content),
-                    is_dialogue_heavy=estimate_dialogue_ratio(content) >= 0.45,
-                )
-                current_scene.paragraphs.append(para)
-
-    # Prune empty scenes/chapters
     for ch in chapters:
         ch.scenes = [s for s in ch.scenes if s.paragraphs]
     chapters = [ch for ch in chapters if ch.scenes]
 
     return Manuscript(
         root_path=str(target_path),
-        files=[str(f) for f in files],
+        files=[str(f) for f in plan.files],
         chapters=chapters,
+        source_mode=plan.mode,
+        source_warnings=list(plan.warnings),
+        compiled_files=[str(f) for f in plan.files if compiled_reason(f)],
     )

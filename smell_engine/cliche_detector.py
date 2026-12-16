@@ -65,9 +65,8 @@ FRAME_BREAK_RE = re.compile(
 )
 
 CIRCULAR_VERB_SELF_RE = re.compile(
-    r"\b(it\s+(?:is|was)\s+what\s+it\s+(?:is|was)|what\s+happened\s+happened|"
-    r"what['’]s\s+done\s+is\s+done|happened\s+to\s+actually\s+occur|"
-    r"actually\s+happened\s+to\s+(?:happen|occur)|the\s+reason\s+(?:is|was)\s+because)\b",
+    # Spoken idioms ("it is what it is", "what's done is done") are voice, not defects.
+    r"\b(the\s+reason\s+(?:is|was)\s+because)\b",
     re.IGNORECASE,
 )
 
@@ -95,8 +94,7 @@ SILLY_PATTERNS: list[tuple[str, str, re.Pattern[str], str]] = [
             r"each\s+and\s+every|tiny\s+little|completely\s+empty|totally\s+unique|very\s+unique|"
             r"suddenly\s+without\s+warning|true\s+fact|advance\s+warning|dead\s+corpse|"
             r"visible\s+to\s+the\s+eye|audible\s+to\s+the\s+ear|new\s+innovation|"
-            r"brief\s+moment\s+of\s+time|personal\s+opinion|actual\s+fact|"
-            r"near\s+the\s+near\s+edge|far\s+side\s+of\s+the\s+far"
+            r"brief\s+moment\s+of\s+time|personal\s+opinion|actual\s+fact"
             r")\b",
             re.IGNORECASE,
         ),
@@ -257,7 +255,7 @@ def detect_cliches_and_silly(
         })
         occupied.append((start, end))
 
-    # 1. Circular "he smelled like he always smelled" / "felt the way it always feels" / "turning at the speed it always turned"
+    # 1. Circular "he smelled like he always smelled" / "felt the way it always feels"
     for m in CIRCULAR_ALWAYS_RE.finditer(text):
         w1, w2 = m.group(1), m.group(2)
         l1, l2 = lemma(w1), lemma(w2)
@@ -273,7 +271,7 @@ def detect_cliches_and_silly(
                 f"Circular phrasing ('{w1} ... {w2}') conveys zero concrete detail. Name what it actually smelled/looked/sounded/moved like.",
             )
 
-    # 2. General comparison-pivot tautology ("a turn signal sounds like any/every other turn signal")
+    # 2. General comparison-pivot tautology ("a bell sounds like any other bell") — a SHAPE: often deliberate
     for m in COMPARISON_PIVOT_RE.finditer(text):
         left_lemmas = _content_lemmas(m.group(1))
         right_lemmas = _content_lemmas(m.group(2))
@@ -307,7 +305,7 @@ def detect_cliches_and_silly(
                 f"Asserts a character 'knew/realized' the exact action ('{m.group(1)}') they just visibly performed. Cut the hollow knowing clause.",
             )
 
-    # 4. Restatement-pivot tautology ("radiators are doing what prewar radiators do", "goes still in the particular way he goes still")
+    # 4. Restatement-pivot tautology ("the engines are doing what engines do", "goes still in the particular way he goes still")
     for m in RESTATEMENT_DOING_WHAT_RE.finditer(text):
         if lemma(m.group(1)) == lemma(m.group(2)):
             add_hit(
@@ -325,6 +323,9 @@ def detect_cliches_and_silly(
         w2_low = m.group(2).lower()
         if w2_low in {"always", "usually", "often", "never", "had", "did", "does", "would"}:
             continue  # Legitimate habitual marker ("the way she always did")
+        tail = text[m.end():m.end() + 40].lower()
+        if re.match(r"\s*(?:,\s*)?(?:once|when|whenever|after|before|as if|as though|that|which|whenever|every time|only)\b", tail):
+            continue  # Paid off: the clause goes on to specify WHICH way ("...went quiet once she'd won")
         if lemma(m.group(1)) == lemma(m.group(2)) and lemma(m.group(1)) not in {"be", "have", "do"}:
             add_hit(
                 "silly_restatement_tautology",
@@ -363,7 +364,7 @@ def detect_cliches_and_silly(
                 "Narrator refers to the story/chapter as an artifact. Unless deliberately metafictional, cut or ground in timeline.",
             )
 
-    # 6. Direct circular phrases ("happened to actually occur", "the reason is because")
+    # 6. Direct circular phrases ("what happened happened", "the reason is because")
     for m in CIRCULAR_VERB_SELF_RE.finditer(text):
         add_hit(
             "silly_circular_phrase",
@@ -543,9 +544,9 @@ def detect_chapter_ending_smells(
     for m in CLOSER_FORESHADOW_RE.finditer(last_para_text):
         if m.start() >= max(0, tail_start - 15):
             add_closer(
-                "closer_foreshadowing",
+                "closer_foreshadowing",  # SHAPE: retrospective narration foreshadows legitimately
                 f"{scope_label} Ending: Knowing Foreshadowing",
-                "severe" if is_chapter_end else "structural",
+                "structural-soft",
                 m.start(),
                 m.end(),
                 m.group(0),
@@ -558,7 +559,7 @@ def detect_chapter_ending_smells(
             add_closer(
                 "closer_thesis_wrap",
                 f"{scope_label} Ending: Tidy Summary / Thesis Wrap",
-                "severe" if is_chapter_end else "structural",
+                "structural-soft",  # SHAPE: whether a closing reflection is earned is an intent judgment
                 m.start(),
                 m.end(),
                 m.group(0),
@@ -571,7 +572,7 @@ def detect_chapter_ending_smells(
             add_closer(
                 "closer_ironic_disclaimer",
                 f"{scope_label} Ending: Ironic Self-Disclaimer",
-                "severe" if is_chapter_end else "structural",
+                "structural-soft",
                 m.start(),
                 m.end(),
                 m.group(0),
@@ -587,7 +588,7 @@ def detect_chapter_ending_smells(
             add_closer(
                 "closer_binary_button",
                 "Chapter Ending: Neat Antithesis Button",
-                "structural",
+                "structural-soft",
                 s_idx,
                 e_idx,
                 last_para_text[s_idx:e_idx],
@@ -603,7 +604,7 @@ def detect_chapter_ending_smells(
             add_closer(
                 "closer_cinematic_fade",
                 "Chapter Ending: Stock Quiet Fade-Out",
-                "structural",
+                "structural-soft",
                 s_idx,
                 e_idx,
                 last_para_text[s_idx:e_idx],
@@ -615,7 +616,7 @@ def detect_chapter_ending_smells(
         add_closer(
             "closer_mic_drop",
             "Chapter Ending: Standalone Mic-Drop Line",
-            "structural",
+            "structural-soft",
             0,
             len(last_para_text),
             last_para_text,

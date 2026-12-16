@@ -30,8 +30,11 @@ python3 novel_smell.py next-batch path/to/novel/ --scenes 2 --max-words 2500 --f
 python3 novel_smell.py submit-audit path/to/novel/ --input audit.json
 python3 novel_smell.py submit-rewrites path/to/novel/ --input rewrites.json
 
-# 5. Inspect unified diffs, apply atomically (with automatic backups + re-scan), check progress
+# 5. Review each suggestion and approve it (only author-approved rewrites are ever written),
+#    then apply atomically (with automatic backups + re-scan) and check progress
 python3 novel_smell.py diff path/to/novel/
+python3 novel_smell.py review-one path/to/novel/ --filter suggested --index 0
+python3 novel_smell.py decide path/to/novel/ --id <pid> --action accept   # or custom / delete / keep / rule-voice
 python3 novel_smell.py apply path/to/novel/
 python3 novel_smell.py status path/to/novel/
 

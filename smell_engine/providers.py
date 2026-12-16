@@ -41,7 +41,7 @@ Rules:
       "proposed_text": "...",
       "rationale": "...",
       "rules_applied": ["ED-01", "ED-08"],
-      "allow_length_change": false
+      "allow_delete": false
     }
   ]
 }"""

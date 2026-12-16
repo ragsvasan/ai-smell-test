@@ -26,9 +26,30 @@ from smell_engine.verifier import (
     generate_unified_diff,
     import_workbench_decisions,
     record_audits,
+    record_author_approval,
+    stored_suggestion_for,
     submit_and_verify_rewrites,
     verify_rewrite,
 )
+
+
+def _anchor(ms, pid: str):
+    from smell_engine.state import stored_anchor
+    from smell_engine.verifier import paragraph_anchors
+    return stored_anchor(paragraph_anchors(ms).get(pid))
+
+
+def _approve_stored(state: ProjectState, ms, pid: str) -> None:
+    """Simulate the author accepting the stored suggestion for `pid` (as `decide --action accept`)."""
+    rewrites = state.load_rewrites()
+    para = ms.paragraph_map()[pid]
+    rec = stored_suggestion_for(rewrites, para)
+    record_author_approval(
+        rewrites, para, rec["proposed_text"], rec["verification"],
+        source="llm", rationale=rec.get("rationale", ""), rules_applied=rec.get("rules_applied", []),
+        allow_delete=bool(rec.get("allow_delete")),
+    )
+    state.save_rewrites(rewrites)
 
 
 def _write_sample_fiction_novel(root: Path) -> Path:
@@ -162,7 +183,10 @@ class TestNovelSmellEngine(unittest.TestCase):
             profile = load_profile("nonfiction")
             report = analyze_manuscript(ms, profile)
             self.assertGreater(report["summary"]["severe"], 3)
-            self.assertGreater(report["summary"]["structural"], 5)
+            # Rhetorical shapes are now report-only: count both tiers.
+            shapes = sum(1 for r in report["paragraphs"].values() for f in r["findings"] if f.get("tier") == "shape")
+            self.assertGreaterEqual(report["summary"]["structural"], 3)
+            self.assertGreater(report["summary"]["structural"] + shapes, 5)
 
             # Clean concrete human paragraph should have low priority
             concrete_para = [p for p in ms.paragraphs if "420ms to 38ms" in p.text][0]
@@ -189,7 +213,7 @@ class TestNovelSmellEngine(unittest.TestCase):
                 voice_bible=bible,
             )
             self.assertFalse(bad_res["passed"])
-            self.assertTrue(any("new severe" in f.lower() for f in bad_res["hard_failures"]))
+            self.assertTrue(any("introduced defect" in f.lower() for f in bad_res["hard_failures"]))
 
             # Bad rewrite 2: injects banned manuscript echo phrase not present in original
             clean_para = [p for p in ms.paragraphs if "bought two coffees" in p.text][0]
@@ -279,8 +303,9 @@ class TestNovelSmellEngine(unittest.TestCase):
                         {
                             "paragraph_id": target_para.id,
                             "original_hash": target_para.content_hash,
-                            "proposed_text": "She exhaled and pressed her palm against the damp railing. Neither of them spoke while the ferry horn echoed across the water. Her fingers shook on the rusted latch.",
-                            "rationale": "Replaced breath/heart/unspoken clichés and dash-pivot antithesis with concrete physical action.",
+                            "action": "SURGICAL_REWRITE",
+                            "replacements": {"0": "She exhaled.", "2": ""},
+                            "rationale": "Cut breath/heart/unspoken clichés and the dash pivot; kept the scene's own hallway.",
                         }
                     ],
                 },
@@ -291,7 +316,11 @@ class TestNovelSmellEngine(unittest.TestCase):
             # Diff should show exact change without touching heading
             diff = generate_unified_diff(state, ms)
             self.assertIn("-She let out a breath she didn't know she was holding.", diff)
-            self.assertIn("+She exhaled and pressed her palm against the damp railing.", diff)
+            self.assertIn("+She exhaled. The silence stretched between them", diff)
+
+            # Gate-passed suggestions are never applied until the author approves them
+            self.assertEqual(apply_verified_rewrites(state, ms, dry_run=False)["paragraphs_applied"], 0)
+            _approve_stored(state, ms, target_para.id)
 
             # Apply + verify backup + verify untouched headings & density drop
             apply_res = apply_verified_rewrites(state, ms, dry_run=False, backup=True)
@@ -302,7 +331,7 @@ class TestNovelSmellEngine(unittest.TestCase):
             updated_text = (novel_dir / "ch01.md").read_text(encoding="utf-8")
             self.assertTrue(updated_text.startswith("# Chapter 1: The Harbor"))
             self.assertNotIn("breath she didn't know", updated_text)
-            self.assertIn("ferry horn echoed across the water", updated_text)
+            self.assertIn("She exhaled. The silence stretched between them", updated_text)
 
             # Re-scan confirms severe flags dropped & HTML report renders cleanly
             ms2 = parse_manuscript(novel_dir)
@@ -323,7 +352,7 @@ class TestNovelSmellEngine(unittest.TestCase):
         sample = (
             "He smelled like he always smelled, standing in a deafening silence. "
             "She shrugged her shoulders like something out of a movie, though a turn signal sounds like every other turn signal "
-            "and it happened to actually occur on Tuesday."
+            "and it the reason was because on Tuesday."
         )
         hits = detect_cliches_and_silly(sample)
         ids = {h["rule_id"] for h in hits}
@@ -458,8 +487,10 @@ class TestNovelSmellEngine(unittest.TestCase):
                 rep,
                 manuscript=ms,
             )
-            self.assertFalse(unres["passed"])
-            self.assertTrue(any("unresolved" in f.lower() for f in unres["hard_failures"]), unres)
+            # Comparison tautology is a rhetorical SHAPE (often deliberate, e.g. "sounds like any
+            # other X" making the point that it is indistinguishable): reported, never gate-blocking.
+            self.assertTrue(unres["passed"], unres)
+            self.assertTrue(any(f["rule"] == "Tautological Comparison" for f in unres["remaining_findings"]), unres)
 
             # First-class DELETE of gratuitous 1-sentence mic-drop closer + hash remapping on remaining paragraphs
             sub = submit_and_verify_rewrites(
@@ -481,6 +512,7 @@ class TestNovelSmellEngine(unittest.TestCase):
                 },
             )
             self.assertEqual(sub["verified"], 1, sub)
+            _approve_stored(state, ms, p_end.id)
             apply_res = apply_verified_rewrites(state, ms, dry_run=False, backup=False)
             self.assertEqual(apply_res["paragraphs_applied"], 1)
             after_txt = doc.read_text(encoding="utf-8")
@@ -507,12 +539,14 @@ class TestNovelSmellEngine(unittest.TestCase):
                         {
                             "paragraph_id": p0.id,
                             "original_hash": p0.content_hash,
+                            "anchor": _anchor(ms, p0.id),
                             "action": "custom",
                             "proposed_text": "She exhaled and gripped the cold rail. Nobody moved.",
                         },
                         {
                             "paragraph_id": p1.id,
                             "original_hash": p1.content_hash,
+                            "anchor": _anchor(ms, p1.id),
                             "action": "dismissed",
                             "proposed_text": "",
                         },
@@ -523,7 +557,7 @@ class TestNovelSmellEngine(unittest.TestCase):
             self.assertEqual(imp["dismissed"], 1)
             stored = state.load_rewrites()
             self.assertEqual(stored[p0.id]["source"], "user")
-            self.assertEqual(stored[p0.id]["status"], "verified")
+            self.assertEqual(stored[p0.id]["status"], "approved")
             self.assertEqual(stored[p1.id]["status"], "dismissed")
 
     def test_cli_smoke_and_legacy_lint_compatibility(self) -> None:

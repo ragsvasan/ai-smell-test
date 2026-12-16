@@ -8,8 +8,8 @@
     "antithesis_per_1000w_warn": 1.8,
     "tricolon_per_1000w_warn": 2.5,
     "burstiness_std_dev_min": 4.2,
-    "paragraph_uniformity_cv": 0.30,
-    "adverb_tag_ratio_warn": 0.20,
+    "paragraph_uniformity_cv": 0.3,
+    "adverb_tag_ratio_warn": 0.2,
     "echo_min_chapters": 3,
     "echo_min_count": 4
   },
@@ -36,7 +36,7 @@
       "id": "fiction_tidy_epiphany",
       "name": "Tidy Scene/Chapter Epiphany",
       "severity": "severe",
-      "pattern": "\\b(and in that moment,? (she|he|they|i) (knew|realized|understood)|everything had changed|nothing would ever be the same|for the first time in (years|months|a long time|his life|her life|their life)|it was only the beginning|and somehow,? that was enough|whatever came next,? (she|he|they) (was|were) ready)\\b",
+      "pattern": "\\b(and in that moment,? (she|he|they|i) (knew|realized|understood)|everything had changed|nothing would ever be the same|it was only the beginning|and somehow,? that was enough|whatever came next,? (she|he|they) (was|were) ready)\\b",
       "flags": "gi",
       "message": "Formulaic AI scene-ending summary/epiphany. Cut the tidy moral and end on concrete action or an unresolved image."
     },
@@ -75,34 +75,34 @@
     {
       "id": "fiction_dash_antithesis",
       "name": "Dash-Pivot Antithesis",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "\\b(it|that|this|she|he)\\s+(wasn['’]t|isn['’]t|was not|is not)\\s+[^.!?\\n]{2,50}[—–-]\\s*(it|that|this|she|he)['’]?(s| was| were)?\\b",
       "flags": "gi",
-      "message": "Signature LLM 'It wasn't X—it was Y' negation pivot. State what it actually was directly."
+      "message": "Signature LLM 'It wasn't X—it was Y' negation pivot. State what it actually was directly. SHAPE signal: often deliberate voice; report-only, never gate-blocking."
     },
     {
       "id": "fiction_soft_dash_negation",
       "name": "Soft Dash-Negation Pivot",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "[—–]\\s*not\\s+[^.!?\\n]{2,45},\\s*(?:just|only|simply|merely|something|a|the)\\b",
       "flags": "gi",
-      "message": "Modern literary-LLM softened contrast ('— not X, just Y'). Cut the negated foil and name the real thing."
+      "message": "Modern literary-LLM softened contrast ('— not X, just Y'). Cut the negated foil and name the real thing. SHAPE signal: often deliberate voice; report-only, never gate-blocking."
     },
     {
       "id": "fiction_something_closer_to",
       "name": "Approximation Hedge ('something close(r) to')",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "\\bsomething\\s+closer?\\s+to\\b",
       "flags": "gi",
-      "message": "High-frequency literary-LLM hedge ('something close/closer to X'). Commit to the exact noun or image."
+      "message": "High-frequency literary-LLM hedge ('something close/closer to X'). Commit to the exact noun or image. SHAPE signal: often deliberate voice; report-only, never gate-blocking."
     },
     {
       "id": "fiction_meta_honesty",
       "name": "Performative Narrator Precision",
-      "severity": "structural",
+      "severity": "structural-soft",
       "pattern": "\\bI want to (?:be (?:honest|exact|clear|fair|careful|plain) about|record (?:that|this) plainly|say (?:this|that) plainly)\\b",
       "flags": "gi",
-      "message": "LLM narrator meta-honesty throat-clearing ('I want to be exact/honest about'). Just state the fact plainly."
+      "message": "LLM narrator meta-honesty throat-clearing ('I want to be exact/honest about'). Just state the fact plainly. SHAPE signal: often deliberate voice; report-only, never gate-blocking."
     },
     {
       "id": "fiction_kind_of_qualifier",

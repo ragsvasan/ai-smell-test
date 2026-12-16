@@ -24,7 +24,7 @@ from typing import Any
 
 from .cliche_detector import detect_chapter_ending_smells, detect_cliches_and_silly
 from .grammar_craft import detect_grammar_and_craft
-from .nlp_utils import estimate_dialogue_ratio, lemma, split_sentences
+from .nlp_utils import estimate_dialogue_ratio, lemma, split_sentences, dialogue_spans, inside_spans
 from .parser import Chapter, Manuscript, Paragraph, Scene
 from .profiles import LoadedProfile
 
@@ -143,6 +143,46 @@ ORDINARY_IDIOM_RE = re.compile(
 )
 
 
+# ---------------------------------------------------------------------------
+# Tiering: DEFECT (objective, gate-enforced) vs SHAPE (rhetorical/statistical, report-only)
+# ---------------------------------------------------------------------------
+# Rhetorical shapes are voice as often as they are tells; code cannot read intent, so they are
+# measured and surfaced but never block a rewrite or force one.
+SHAPE_RULE_IDS = {
+    "fiction_soft_dash_negation", "fiction_something_closer_to", "fiction_meta_honesty",
+    "fiction_dash_antithesis", "nf_dash_antithesis", "nf_soft_dash_negation", "nf_not_merely_pivot",
+    "kobak_corpus", "silly_tautology_noun",
+    # Base style rules whose words/constructions are routinely legitimate in human prose.
+    "academic_bloat", "transition_formulae", "hedge_stacking", "binary_symmetry",
+}
+# Line-editing craft preferences ("in order to", passive clusters, prep chains) are taste,
+# not errors: always SHAPE.
+SHAPE_RULE_PREFIXES = ("craft_",)
+# Inside quoted/italic speech only mechanical typos count: clichés, hedges, splices and
+# bloat in a character's mouth are characterization, not narrator craft defects.
+DIALOGUE_ALLOWED_RULES = {"grammar_doubled_word", "grammar_article_mismatch"}
+# Closed-class openers are normal English rhythm, especially in first person.
+_CLOSED_CLASS_OPENERS = {
+    "i", "he", "she", "they", "we", "you", "it", "the", "a", "an", "his", "her", "my", "their",
+    "our", "your", "its", "this", "that", "there", "then", "and", "but",
+}
+
+
+def apply_tiers(findings: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Drop non-mechanical hits inside dialogue, demote shape rules, tag each finding's tier."""
+    spans = dialogue_spans(text)
+    kept: list[dict[str, Any]] = []
+    for f in findings:
+        if spans and f["rule_id"] not in DIALOGUE_ALLOWED_RULES and inside_spans(f["start"], f["end"], spans):
+            continue
+        is_shape_rule = f["rule_id"] in SHAPE_RULE_IDS or f["rule_id"].startswith(SHAPE_RULE_PREFIXES)
+        if is_shape_rule and f["severity"] in {"severe", "structural"}:
+            f = {**f, "severity": "structural-soft"}
+        f["tier"] = "defect" if f["severity"] in {"severe", "structural"} else "shape"
+        kept.append(f)
+    return kept
+
+
 def analyze_paragraph(
     para: Paragraph,
     profile: LoadedProfile,
@@ -213,6 +253,8 @@ def analyze_paragraph(
             })
             occupied.append((start, end))
 
+    findings = apply_tiers(findings, text)
+    corpus_hits = sum(1 for f in findings if f["rule_id"] == "kobak_corpus")
     findings.sort(key=lambda f: f["start"])
 
     # 3. Algorithmic local signals
@@ -237,10 +279,20 @@ def analyze_paragraph(
         m = re.match(r'^["“‘\']?\s*([A-Za-z][A-Za-z\'’-]*)', s)
         if m:
             openers.append(m.group(1).lower())
+    # Content-word openers repeated in 2+ consecutive sentences, or closed-class openers
+    # (I/He/She/The...) only when 4+ consecutive sentences share them.
     repeated_consec: list[str] = []
-    for i in range(len(openers) - 1):
-        if openers[i] == openers[i + 1] and openers[i] not in repeated_consec:
-            repeated_consec.append(openers[i])
+    run = 1
+    for i in range(1, len(openers) + 1):
+        if i < len(openers) and openers[i] == openers[i - 1]:
+            run += 1
+            continue
+        word = openers[i - 1] if openers else ""
+        base = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", word)  # she'd / I'm / it's -> pronoun
+        needed = 4 if (word in _CLOSED_CLASS_OPENERS or base in _CLOSED_CLASS_OPENERS) else 2
+        if run >= needed and word not in repeated_consec:
+            repeated_consec.append(word)
+        run = 1
     if repeated_consec:
         structural_notes.append({
             "code": "RPT",
@@ -309,16 +361,17 @@ def analyze_paragraph(
     grammar_n = sum(1 for f in findings if f.get("category") == "grammar")
     ai_tell_n = sum(1 for f in findings if f.get("category", "ai_tell") == "ai_tell")
 
-    # Transparent Edit Priority Score (0-100); echo boosts added at manuscript level
+    # Transparent Edit Priority Score (0-100); echo boosts added at manuscript level.
+    # Defects drive the score; shapes add a little so clusters still rise in the queue.
     score = (
         severe_n * 24
-        + (structural_n - corpus_hits) * 12
-        + corpus_hits * 7
-        + (4 * (corpus_hits - 1) if corpus_hits >= 2 else 0)
-        + soft_n * 5
-        + len(structural_notes) * 7
+        + structural_n * 12
+        + min(soft_n, 4) * 4
+        + min(len(structural_notes), 3) * 4
+        + (3 * (corpus_hits - 1) if corpus_hits >= 2 else 0)
     )
     score = min(100, score)
+    shape_signals = {f["rule_id"] for f in findings if f["tier"] == "shape"} | {n["code"] for n in structural_notes}
 
     return {
         "paragraph_id": para.id,
@@ -353,6 +406,11 @@ def analyze_paragraph(
         },
         "echo_hits": [],
         "priority_score": score,
+        # A paragraph enters the LLM queue as a CANDIDATE only for an objective defect or a
+        # cluster of 3+ distinct shape signals; a single shape never does.
+        "has_defect": (severe_n + structural_n) > 0,
+        "shape_signal_count": len(shape_signals),
+        "is_candidate": (severe_n + structural_n) > 0 or len(shape_signals) >= 3,
     }
 
 
@@ -751,9 +809,8 @@ def analyze_manuscript(
             occupied = [(f["start"], f["end"]) for f in pr["findings"]]
             added_here = 0
             for h in closer_hits:
-                if any(s < h["end"] and e > h["start"] for s, e in occupied):
-                    # Still record closer flag even if span overlaps an existing rule, using end of para
-                    h = dict(h)
+                h = dict(h)
+                h["tier"] = "defect" if h["severity"] in {"severe", "structural"} else "shape"
                 pr["findings"].append(h)
                 occupied.append((h["start"], h["end"]))
                 added_here += 1
@@ -767,7 +824,13 @@ def analyze_manuscript(
                 pr["findings"].sort(key=lambda f: f["start"])
                 pr["metrics"]["chapter_closers"] += added_here
                 pr["is_chapter_ending"] = is_ch_end
-                pr["priority_score"] = min(100, pr["priority_score"] + added_here * (18 if is_ch_end else 12))
+                defects_here = sum(1 for h in closer_hits if h["severity"] in {"severe", "structural"})
+                pr["priority_score"] = min(
+                    100, pr["priority_score"] + defects_here * (18 if is_ch_end else 12) + (added_here - defects_here) * 4
+                )
+                if defects_here:
+                    pr["has_defect"] = True
+                    pr["is_candidate"] = True
                 if is_ch_end:
                     chapter_flagged = True
         if chapter_flagged:

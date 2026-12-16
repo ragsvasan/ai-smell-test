@@ -25,18 +25,24 @@ from typing import Any
 
 from smell_engine.editorial_corpus import load_editorial_corpus
 from smell_engine.html_report import _build_workbench_payload, render_html_report
-from smell_engine.parser import parse_manuscript
+from smell_engine.parser import SourceAmbiguityError, parse_manuscript
 from smell_engine.profiles import load_profile
 from smell_engine.providers import run_provider_batch
 from smell_engine.queue_builder import build_next_batch, calibrate_voice, format_batch_markdown
 from smell_engine.server import serve_workbench
-from smell_engine.state import ProjectState, utc_now_iso
+from smell_engine.state import ARCHIVE_PREFIX, ProjectState, read_json
 from smell_engine.static_analyzer import analyze_manuscript
 from smell_engine.verifier import (
+    ApprovalRefused,
+    CompiledTargetError,
     apply_verified_rewrites,
     generate_unified_diff,
     import_workbench_decisions,
     record_audits,
+    paragraph_anchors,
+    record_author_approval,
+    record_dismissal,
+    stored_suggestion_for,
     submit_and_verify_rewrites,
     verify_rewrite,
 )
@@ -88,7 +94,17 @@ def _print_scan_summary(report: dict[str, Any], queue: dict[str, Any], state_dir
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    manuscript = parse_manuscript(args.path)
+    target = Path(args.path).expanduser().resolve()
+    if args.source and args.source != "auto":
+        if not target.is_dir():
+            print("--source applies to a project directory, not a single file.", file=sys.stderr)
+            return 2
+    manuscript = parse_manuscript(args.path, source=args.source)
+    if args.source and target.is_dir():
+        ProjectState(args.path).save_source(args.source)
+    print(f"Source: {manuscript.source_mode} ({len(manuscript.files)} file(s))", file=sys.stderr)
+    for w in manuscript.source_warnings:
+        print(f"  ⚠ {w}", file=sys.stderr)
     custom = Path(args.custom_rules) if args.custom_rules else None
     profile = load_profile(args.profile, custom_rules_path=custom)
     report = analyze_manuscript(manuscript, profile, include_soft=args.soft)
@@ -129,6 +145,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         style_notes=notes,
         preserve_terms=preserve,
     )
+    prior = read_json(state.voice_bible_path) or {}
+    if prior.get("ruled_voice"):
+        bible["ruled_voice"] = prior["ruled_voice"]  # calibration must never erase author rulings
     state.save_voice_bible(bible)
     if args.json:
         print(json.dumps(bible, indent=2))
@@ -157,9 +176,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
 
     rw_counts: dict[str, int] = {}
-    for rw in rewrites.values():
+    archived_rewrites = 0
+    for key, rw in rewrites.items():
+        if key.startswith(ARCHIVE_PREFIX):
+            archived_rewrites += 1
+            continue
         st = rw.get("status", "unknown")
         rw_counts[st] = rw_counts.get(st, 0) + 1
+    archived_audits = sum(1 for k in audits if k.startswith(ARCHIVE_PREFIX))
 
     payload = {
         "profile": scan["profile"],
@@ -167,9 +191,15 @@ def cmd_status(args: argparse.Namespace) -> int:
         "current": scan["summary"],
         "baseline": baseline["summary"] if baseline else None,
         "queue_statuses": counts,
-        "audited_paragraphs": len(audits),
+        "audited_paragraphs": len(audits) - archived_audits,
         "rewrite_statuses": rw_counts,
-        "voice_calibrated": state.voice_bible_path.exists(),
+        "archived_rewrites": archived_rewrites,
+        "orphaned_approvals": sum(
+            1 for k, r in rewrites.items()
+            if k.startswith(ARCHIVE_PREFIX) and r.get("orphaned_from_status") == "approved"
+        ),
+        "archived_audits": archived_audits,
+        "voice_calibrated": "stylometric_targets" in (read_json(state.voice_bible_path) or {}),
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -190,9 +220,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         print(f"  Lexical density: {s['lexical_density']}/1000w ({s['density_label']})")
     print(f"  Queue scenes:    {counts}")
-    print(f"  LLM audits:      {len(audits)} paragraph(s)")
+    print(f"  LLM audits:      {len(audits) - archived_audits} paragraph(s)")
     print(f"  Rewrites:        {rw_counts or 'none'}")
-    print(f"  Voice Bible:     {'calibrated' if state.voice_bible_path.exists() else 'not calibrated yet'}")
+    calibrated = "stylometric_targets" in (read_json(state.voice_bible_path) or {})
+    print(f"  Voice Bible:     {'calibrated' if calibrated else 'not calibrated yet'}")
     return 0
 
 
@@ -263,6 +294,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         backup=not args.no_backup,
         only_paragraph_ids=only,
+        allow_compiled=args.allow_compiled,
     )
     if not args.dry_run and res["paragraphs_applied"] > 0:
         # Re-scan immediately so progress metrics update automatically
@@ -274,8 +306,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
         res["density_after"] = new_report["summary"]["lexical_density"]
         res["severe_before"] = scan_before["summary"]["severe"]
         res["severe_after"] = new_report["summary"]["severe"]
+    if not args.dry_run:
+        res.update(state.report_orphaned_approvals())
     print(json.dumps(res, indent=2))
-    return 0
+    for h in (res.get("hint"), res.get("orphan_hint")):
+        if h:
+            print(h, file=sys.stderr)
+    return 2 if res.get("post_apply_hook_failed") else 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -299,7 +336,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    serve_workbench(args.path, port=args.port, host=args.host)
+    serve_workbench(args.path, port=args.port, host=args.host, allow_compiled=args.allow_compiled)
     return 0
 
 
@@ -312,15 +349,21 @@ def cmd_apply_decisions(args: argparse.Namespace) -> int:
     imp = import_workbench_decisions(state, manuscript, profile, payload)
     out: dict[str, Any] = {"imported": imp}
     if args.apply:
-        res = apply_verified_rewrites(state, manuscript, dry_run=False, backup=not args.no_backup)
+        res = apply_verified_rewrites(
+            state, manuscript, dry_run=False, backup=not args.no_backup, allow_compiled=args.allow_compiled
+        )
         if res["paragraphs_applied"] > 0:
             ms_after = parse_manuscript(args.path)
             new_report = analyze_manuscript(ms_after, profile)
             state.save_scan(new_report)
             res["density_after"] = new_report["summary"]["lexical_density"]
+        res.update(state.report_orphaned_approvals())
         out["applied"] = res
+        for h in (res.get("hint"), res.get("orphan_hint")):
+            if h:
+                print(h, file=sys.stderr)
     print(json.dumps(out, indent=2))
-    return 0
+    return 2 if out.get("applied", {}).get("post_apply_hook_failed") else 0
 
 
 def cmd_rules(args: argparse.Namespace) -> int:
@@ -334,6 +377,30 @@ def cmd_rules(args: argparse.Namespace) -> int:
     for d in directives:
         print(f"  [{d['id']}] ({d['domain']}) {d['title']}: {d['rule']}")
     return 0
+
+
+def _sentence_diff(original: str, proposed: str) -> list[str]:
+    """Sentence-level diff for review: cut sentences struck through, replacements shown in place."""
+    import difflib
+
+    from smell_engine.fidelity import sentence_spans
+
+    a = [t for _, _, t in sentence_spans(original)]
+    b = [t for _, _, t in sentence_spans(proposed)] if proposed.strip() else []
+    if not b:
+        return ["~~DELETE WHOLE PARAGRAPH~~"]
+    out: list[str] = []
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            if i2 - i1 > 2:
+                out.append(f"  … ({i2 - i1} unchanged sentences)")
+            else:
+                out.extend(f"  [{i}] {a[i]}" for i in range(i1, i2))
+            continue
+        out.extend(f"- [{i}] ~~{a[i]}~~" for i in range(i1, i2))
+        out.extend(f"+ {t}" for t in b[j1:j2])
+    return out
 
 
 def cmd_review_one(args: argparse.Namespace) -> int:
@@ -375,12 +442,28 @@ def cmd_review_one(args: argparse.Namespace) -> int:
     for n in it["structural_notes"]:
         print(f"  - [RHYTHM] {n['label']}")
 
+    if it.get("rw_status") == "suggest_keep":
+        print("\nLLM TRIAGE: KEEP_VOICE — no edit proposed.")
+        if it.get("suggested_rationale"):
+            print(f"  Defense: {it['suggested_rationale']}")
+        print(f"  Agree: `decide --id {it['id']} --action accept` (keeps original) · "
+              f"book-wide: `--action rule-voice` · or write your own: `--action custom --text ...`")
+    if it.get("new_nouns"):
+        print(f"\n  NEW NOUNS (check they are not invented): {', '.join(it['new_nouns'])}")
+    if it.get("rw_status") == "needs_revision":
+        print("\n  !! SUGGESTION FAILED THE VERIFICATION GATE — do not accept without revising:")
+        for hf in it.get("gate_failures", []):
+            print(f"     - {hf}")
+
     print("\nORIGINAL:")
     print(f"  {it['original_text']}")
 
-    if it["suggested_text"]:
-        print("\nSUGGESTED REWRITE:")
-        print(f"  {it['suggested_text']}")
+    if it["suggested_text"] and it.get("rw_status") == "suggest_keep":
+        pass  # KEEP_VOICE: nothing changes; the triage block above says so
+    elif it["suggested_text"]:
+        print("\nSUGGESTED CHANGE (only what differs; every other sentence stays byte-identical):")
+        for line in _sentence_diff(it["original_text"], it["suggested_text"]):
+            print(f"  {line}")
         if it["suggested_rationale"]:
             rules_str = f" (Rules: {', '.join(it['rules_applied'])})" if it.get("rules_applied") else ""
             print(f"\nWHY: {it['suggested_rationale']}{rules_str}")
@@ -389,9 +472,18 @@ def cmd_review_one(args: argparse.Namespace) -> int:
 
     print(
         f"\nNEXT: Accept (`decide --id {it['id']} --action accept --apply`), "
-        f"Edit (`--action custom --text \"...\" --apply`), or Keep (`--action keep`)."
+        f"Edit (`--action custom --text \"...\" --apply`), Keep (`--action keep`), "
+        f"or Rule as author voice book-wide (`--action rule-voice`)."
     )
     return 0
+
+
+def _human_at_terminal() -> bool:
+    """True only when both stdin and stdout are attached to a TTY (an author typing)."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
 
 
 def cmd_decide(args: argparse.Namespace) -> int:
@@ -408,19 +500,39 @@ def cmd_decide(args: argparse.Namespace) -> int:
 
     para = p_map[args.id]
     rewrites = state.load_rewrites()
+    anchor = paragraph_anchors(manuscript, state).get(args.id)
 
-    if args.action == "keep":
-        entry = rewrites.get(args.id, {})
-        entry.update({
-            "paragraph_id": args.id,
-            "scene_id": para.scene_id,
-            "file_path": para.file_path,
-            "original_hash": para.content_hash,
-            "original_text": para.text,
-            "status": "dismissed",
-            "updated_at": utc_now_iso(),
-        })
-        rewrites[args.id] = entry
+    if args.action == "rule-voice":
+        if not _human_at_terminal():
+            print(
+                "rule-voice relaxes the gate book-wide, so it is only accepted from an interactive terminal "
+                "(or the live workbench's Rule as Author Voice button).",
+                file=sys.stderr,
+            )
+            return 1
+        report = scan.get("paragraphs", {}).get(args.id, {})
+        targets = [args.rule_id] if args.rule_id else sorted({f["rule_id"] for f in report.get("findings", [])})
+        if not targets:
+            print("Nothing flagged on this passage to rule as voice; use --rule-id.", file=sys.stderr)
+            return 1
+        ruled = []
+        for rid in targets:
+            phrase = args.phrase
+            if phrase is None:
+                hit = next((f for f in report.get("findings", []) if f["rule_id"] == rid), None)
+                phrase = hit["match"] if hit else "*"
+            ruled.append(state.add_ruling(rid, phrase, why=args.why or f"Ruled on {args.id}"))
+        record_dismissal(rewrites, para, anchor)
+        state.save_rewrites(rewrites)
+        state.save_scan(analyze_manuscript(parse_manuscript(args.path), profile))  # ruling takes effect now
+        print(json.dumps({"paragraph_id": args.id, "status": "dismissed", "ruled_voice": ruled,
+                          "stored_in": str(state.book_rulings_path or state.voice_bible_path)}, indent=2))
+        return 0
+
+    if args.action == "keep" or (
+        args.action == "accept" and rewrites.get(args.id, {}).get("status") == "suggest_keep"
+    ):
+        record_dismissal(rewrites, para, anchor)
         state.save_rewrites(rewrites)
         print(json.dumps({"paragraph_id": args.id, "status": "dismissed"}, indent=2))
         return 0
@@ -430,13 +542,14 @@ def cmd_decide(args: argparse.Namespace) -> int:
         allow_del = True
         source = "user"
         rationale = "Author deleted paragraph"
-        rules_applied = ["ED-08"]
+        rules_applied: list[str] = ["ED-08"]
     elif args.action == "accept":
-        existing = rewrites.get(args.id)
-        if not existing or (not existing.get("proposed_text") and not existing.get("allow_delete")):
-            print(f"No suggested rewrite found for {args.id}. Use --action custom --text ...", file=sys.stderr)
+        try:
+            existing = stored_suggestion_for(rewrites, para, anchor)
+        except ApprovalRefused as exc:
+            print(str(exc), file=sys.stderr)
             return 1
-        proposed = existing["proposed_text"]
+        proposed = existing.get("proposed_text", "")
         allow_del = bool(existing.get("allow_delete", False))
         source = existing.get("source", "llm")
         rationale = existing.get("rationale", "")
@@ -451,6 +564,21 @@ def cmd_decide(args: argparse.Namespace) -> int:
         rationale = "Author custom rewrite"
         rules_applied = []
 
+    if args.force and not (args.reason or "").strip():
+        print("--force requires --reason \"why this gate failure is acceptable\"", file=sys.stderr)
+        return 1
+    # An agent can run this CLI as easily as the author can, so the two gate relaxations
+    # (forcing past a failure, relaxed fact-check on custom text) need a human at a terminal.
+    # Non-interactive runs (agents, scripts) get the full gate; use the live workbench instead.
+    interactive = _human_at_terminal()
+    if args.force and not interactive:
+        print(
+            "--force is only accepted from an interactive terminal (or the live workbench). "
+            "Revise the rewrite so it passes the gate instead.",
+            file=sys.stderr,
+        )
+        return 1
+
     ver = verify_rewrite(
         para,
         proposed,
@@ -459,26 +587,28 @@ def cmd_decide(args: argparse.Namespace) -> int:
         voice_bible=state.load_voice_bible(),
         manuscript=manuscript,
         allow_delete=allow_del,
-        allow_new_facts=(args.action == "custom"),
+        allow_new_facts=(args.action == "custom" and interactive),
+        author=interactive,
     )
-    rewrites[args.id] = {
-        "paragraph_id": args.id,
-        "scene_id": para.scene_id,
-        "file_path": para.file_path,
-        "original_hash": para.content_hash,
-        "original_text": para.text,
-        "proposed_text": proposed,
-        "allow_delete": allow_del,
-        "rationale": rationale,
-        "rules_applied": rules_applied,
-        "source": source,
-        "verification": ver,
-        "status": "verified",
-        "submitted_at": utc_now_iso(),
-    }
+    try:
+        record_author_approval(
+            rewrites, para, proposed, ver,
+            source=source, rationale=rationale, rules_applied=rules_applied, allow_delete=allow_del,
+            force=bool(args.force), force_reason=args.reason or "",
+            anchor=anchor,
+        )
+    except ApprovalRefused as exc:
+        print(json.dumps({
+            "paragraph_id": args.id,
+            "action": args.action,
+            "status": "refused",
+            "error": str(exc),
+            "verification": ver,
+        }, indent=2))
+        return 2
     state.save_rewrites(rewrites)
 
-    out: dict[str, Any] = {"paragraph_id": args.id, "action": args.action, "verification": ver}
+    out: dict[str, Any] = {"paragraph_id": args.id, "action": args.action, "status": "approved", "verification": ver}
     if args.apply:
         res = apply_verified_rewrites(
             state,
@@ -486,14 +616,19 @@ def cmd_decide(args: argparse.Namespace) -> int:
             dry_run=False,
             backup=not args.no_backup,
             only_paragraph_ids={args.id},
+            allow_compiled=args.allow_compiled,
         )
         if res["paragraphs_applied"] > 0:
             ms_after = parse_manuscript(args.path)
             new_report = analyze_manuscript(ms_after, profile)
             state.save_scan(new_report)
+        res.update(state.report_orphaned_approvals())
         out["applied"] = res
+        for h in (res.get("hint"), res.get("orphan_hint")):
+            if h:
+                print(h, file=sys.stderr)
     print(json.dumps(out, indent=2))
-    return 0
+    return 2 if out.get("applied", {}).get("post_apply_hook_failed") else 0
 
 
 def cmd_auto_batch(args: argparse.Namespace) -> int:
@@ -538,6 +673,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_scan = sub.add_parser("scan", help="Run full static forensics and build/update incremental work queue")
+    p_scan.add_argument(
+        "--source", choices=["auto", "drafts", "manuscript", "compiled"], default=None,
+        help="Which copy of the book is canonical in a project directory (saved for later commands). "
+             "auto = use notes/presented-order-source.json + drafts/, refuse if several copies exist.",
+    )
     p_scan.add_argument("path", help="Manuscript file (.md/.txt) or folder of chapter files")
     p_scan.add_argument("--profile", choices=["fiction", "nonfiction", "hybrid"], default="hybrid")
     p_scan.add_argument("--custom-rules", help="Optional path to extra JSON rules file")
@@ -580,13 +720,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_sr.add_argument("--profile", choices=["fiction", "nonfiction", "hybrid"])
     p_sr.set_defaults(func=cmd_submit_rewrites)
 
-    p_df = sub.add_parser("diff", help="Show unified diff of verified unapplied rewrites")
+    p_df = sub.add_parser("diff", help="Preview diff of pending suggestions and author-approved rewrites (read-only)")
     p_df.add_argument("path", help="Manuscript path")
     p_df.add_argument("--ids", help="Optional comma-separated paragraph IDs to include")
     p_df.set_defaults(func=cmd_diff)
 
-    p_ap = sub.add_parser("apply", help="Atomically patch verified rewrites into source files and re-scan")
+    p_ap = sub.add_parser("apply", help="Atomically patch AUTHOR-APPROVED rewrites into source files and re-scan (unreviewed suggestions are never applied)")
     p_ap.add_argument("path", help="Manuscript path")
+    p_ap.add_argument("--allow-compiled", action="store_true", help="Allow writing into a generated file (full-manuscript.md, built chapters)")
     p_ap.add_argument("--ids", help="Optional comma-separated paragraph IDs to apply")
     p_ap.add_argument("--dry-run", action="store_true", help="Validate without modifying files")
     p_ap.add_argument("--no-backup", action="store_true", help="Skip saving pre-patch backups")
@@ -599,12 +740,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sv = sub.add_parser("serve", help="Launch live local Review Workbench (accept, write your own, live-check, apply)")
     p_sv.add_argument("path", help="Manuscript path")
+    p_sv.add_argument("--allow-compiled", action="store_true", help="Allow Apply to write into a generated file")
     p_sv.add_argument("--port", type=int, default=3132, help="Local port (default 3132)")
     p_sv.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
     p_sv.set_defaults(func=cmd_serve)
 
     p_ad = sub.add_parser("apply-decisions", help="Import decisions JSON exported from the offline HTML Workbench")
     p_ad.add_argument("path", help="Manuscript path")
+    p_ad.add_argument("--allow-compiled", action="store_true", help="Allow writing into a generated file (full-manuscript.md, built chapters)")
     p_ad.add_argument("--input", required=True, help="Path to prose-review-decisions.json (or '-' for stdin)")
     p_ad.add_argument("--apply", action="store_true", help="Also patch accepted/custom rewrites into source files immediately")
     p_ad.add_argument("--no-backup", action="store_true")
@@ -624,9 +767,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dc = sub.add_parser("decide", help="Accept, replace with your own text, or keep ONE passage (optionally --apply immediately)")
     p_dc.add_argument("path", help="Manuscript path")
+    p_dc.add_argument("--allow-compiled", action="store_true", help="Allow writing into a generated file (full-manuscript.md, built chapters)")
     p_dc.add_argument("--id", required=True, help="Paragraph ID (e.g. ch08:s02:p004)")
-    p_dc.add_argument("--action", choices=["accept", "custom", "delete", "keep"], required=True)
+    p_dc.add_argument("--action", choices=["accept", "custom", "delete", "keep", "rule-voice"], required=True)
+    p_dc.add_argument("--rule-id", help="For rule-voice: the rule to rule as author voice (default: the passage's flagged rules)")
+    p_dc.add_argument("--why", help="For rule-voice: why this construction is the book's voice (recorded with the ruling)")
+    p_dc.add_argument("--phrase", help="For rule-voice: phrase to exempt book-wide (default: the matched text; '*' = every match)")
     p_dc.add_argument("--text", help="Your custom rewrite text (required for --action custom)")
+    p_dc.add_argument("--force", action="store_true", help="Approve even though the verification gate failed (requires --reason)")
+    p_dc.add_argument("--reason", help="Why a gate failure is acceptable (recorded with the approval)")
     p_dc.add_argument("--apply", action="store_true", help="Write this single change straight into the manuscript file with backup")
     p_dc.add_argument("--no-backup", action="store_true")
     p_dc.set_defaults(func=cmd_decide)
@@ -644,10 +793,46 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _resolve_workspace_target(path: str) -> str:
+    """A novel-workspace ROOT means its active project, resolved exactly as tools/_paths.py does
+    (NOVEL_PROJECT, then tools/.active-project). If it cannot be resolved, refuse: scanning the
+    whole workspace as one book would mix every book together."""
+    import os
+
+    root = Path(path).expanduser()
+    marker = root / "tools" / ".active-project"
+    if not root.is_dir() or not marker.is_file():
+        return path
+    override = (os.environ.get("NOVEL_PROJECT") or "").strip()
+    name = override or marker.read_text(encoding="utf-8").strip()
+    if override and Path(override).is_absolute():
+        project = Path(override).resolve()
+        ok = project.is_dir()
+    else:
+        project = (root / name).resolve()
+        ok = bool(name) and project.is_dir() and project.is_relative_to(root.resolve())
+    if not ok:
+        raise SystemExit(
+            f"Workspace root {root}: active project {name!r} does not resolve to a project directory "
+            "(check tools/.active-project or NOVEL_PROJECT). Refusing to scan the whole workspace as one book."
+        )
+    print(f"Workspace root: using active project {project.name}", file=sys.stderr)
+    return str(project)
+
+
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    return args.func(args)
+    if getattr(args, "path", None):
+        args.path = _resolve_workspace_target(args.path)
+    try:
+        return args.func(args)
+    except SourceAmbiguityError as exc:
+        print(f"SOURCE AMBIGUOUS: {exc}", file=sys.stderr)
+        return 2
+    except CompiledTargetError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

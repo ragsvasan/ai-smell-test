@@ -33,7 +33,11 @@ CONSONANT_U_RE = re.compile(
     re.IGNORECASE,
 )
 VOWEL_SOUND_ACRONYM_RE = re.compile(r"^(?:[AEFHILMNORSX][A-Z0-9]{1,5})$")
-ARTICLE_RE = re.compile(r"\b(a|an)\s+([A-Za-z][A-Za-z'’-]{1,})\b")
+ARTICLE_RE = re.compile(r"\b(a|an)\s+([A-Za-z0-9][A-Za-z0-9'’-]{0,})\b")
+# Spoken-number openings that take "an": eight, eleven, eighteen, 8x, 11, 18, 80-89, 800...
+_AN_NUMBER_RE = re.compile(r"^(?:8\d*|11|18|11\d{2}|18\d{2})(?:st|nd|rd|th|s)?(?:$|[^0-9A-Za-z])")
+# Interjections/onomatopoeia whose spoken form defies spelling ("an mhm", "a hmm").
+_ARTICLE_SKIP = {"mhm", "mm", "mmm", "hmm", "uh", "um", "uh-huh", "mm-hm", "mm-hmm", "ok", "okay"}
 
 COMMA_SPLICE_RE = re.compile(
     r",\s+(however|therefore|moreover|furthermore|consequently|nevertheless|nonetheless|otherwise),(?=\s+[a-z])",
@@ -180,11 +184,26 @@ def _check_article_mismatch(text: str) -> list[tuple[int, int, str, str]]:
         art = m.group(1).lower()
         nxt = m.group(2)
         nxt_low = nxt.lower()
-        if nxt_low in {"and", "or", "to", "of", "in", "is", "as", "at", "it"}:
+        if nxt_low in {"and", "or", "to", "of", "in", "is", "as", "at", "it"} or nxt_low in _ARTICLE_SKIP:
+            continue
+        if nxt[0].isdigit():
+            wants_an = bool(_AN_NUMBER_RE.match(nxt))
+            if art == "a" and wants_an:
+                bad.append((m.start(), m.end(), m.group(0), f"Article mismatch: expected 'an {nxt}' (spoken number starts with a vowel sound)."))
+            elif art == "an" and not wants_an:
+                bad.append((m.start(), m.end(), m.group(0), f"Article mismatch: expected 'a {nxt}'."))
+            continue
+        if len(nxt) < 2:
             continue
         # Acronyms (all caps)
-        if nxt.isupper() and len(nxt) >= 2:
+        # Letter-by-letter acronyms only when short and not pronounceable as a word (FBI, MRI —
+        # not HUGE, LOT, MESS, NASA); everything else falls through to the word rule.
+        if nxt.isupper() and 2 <= len(nxt) <= 3 and not re.fullmatch(r"[^AEIOU][AEIOU][^AEIOU]", nxt):
             wants_an = bool(VOWEL_SOUND_ACRONYM_RE.match(nxt))
+        elif nxt.isupper() and len(nxt) >= 2:
+            nxt_low = nxt.lower()
+            starts_vowel = nxt_low[0] in "aeiou"
+            wants_an = (not bool(CONSONANT_U_RE.match(nxt_low))) if starts_vowel else bool(SILENT_H_RE.match(nxt_low))
         else:
             starts_vowel = nxt_low[0] in "aeiou"
             if starts_vowel:
@@ -232,6 +251,11 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
 
     # 1. Mechanical grammar errors (severe/structural — objective bugs)
     for m in DOUBLED_WORD_RE.finditer(text):
+        word = m.group(1).lower()
+        if word == "her":
+            continue  # "told her her hair was..." — object pronoun + possessive, grammatical
+        if word in {"that", "is"} and m.start() > 0:
+            continue  # "said that that was..." / "what it is is..." — grammatical doubles
         add_hit(
             "grammar_doubled_word",
             "Doubled Word",

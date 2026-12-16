@@ -16,6 +16,7 @@ Enforces senior human line-editor discipline on every proposed rewrite:
 from __future__ import annotations
 
 import difflib
+import logging
 import os
 import re
 import shutil
@@ -26,34 +27,43 @@ from typing import Any
 
 from .cliche_detector import detect_chapter_ending_smells
 from .editorial_corpus import directive_id_set
+from .hooks import run_external_verifiers, run_post_apply_hook
+from .fidelity import (
+    _nlp as _fidelity_nlp,
+    changed_sentence_indices,
+    check_delete,
+    check_fidelity,
+    rebuild_paragraph,
+    sentence_spans,
+)
+
+
+def _project_dir(state: ProjectState) -> Path:
+    notes = state.project_notes_dir()
+    if notes is not None:
+        return notes.parent
+    return state.target if state.target.is_dir() else state.target.parent
+
+
+def fidelity_backend_ok() -> bool:
+    return _fidelity_nlp() is not None
 from .parser import Manuscript, Paragraph, _sha256
 from .profiles import LoadedProfile
-from .state import ProjectState, utc_now_iso
+from .state import (
+    ProjectState,
+    anchor_matches,
+    anchors_from_rows,
+    archive_rewrite_record,
+    stored_anchor,
+    utc_now_iso,
+    valid_decision_anchor,
+)
 from .static_analyzer import EM_DASH_RE, analyze_paragraph
+
+logger = logging.getLogger(__name__)
 
 ENTITY_RE = re.compile(r"(?<!^)(?<![.!?\"“‘—]\s)(?<![.!?\"“‘—])\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*)\b")
 NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*\b")
-INVENTED_TIME_OR_COUNT_RE = re.compile(
-    r"\b("
-    r"o['’]clock|midnight|noon|"
-    r"twice|thrice|three\s+times|four\s+times|five\s+times|"
-    r"spring|summer|autumn|winter|"
-    r"january|february|march|april|june|july|august|september|october|november|december|"
-    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
-    r"half\s+(?:an\s+)?hour|twenty|thirty|forty|fifty|dozen|"
-    r"three|four|five|six|seven|eight|nine|ten|eleven|twelve"
-    r")\b",
-    re.IGNORECASE,
-)
-
-# Concrete physical setting/vehicle/prop words that LLMs habitually invent to pad endings
-CONCRETE_PROP_WATCHLIST = [
-    "passenger seat", "steering wheel", "windshield", "parking garage", "parking lot",
-    "crosswalk", "downstairs", "upstairs", "staircase", "coffee", "kettle", "mug",
-    "nightstand", "boarding pass", "suitcase", "alarm", "inbox", "spreadsheet",
-    "fence", "balcony", "elevator", "umbrella", "cigarette", "bartender", "waiter",
-]
-
 COMMON_CAPS = {
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
     "January", "February", "March", "April", "May", "June", "July", "August",
@@ -65,6 +75,251 @@ COMMON_CAPS = {
 }
 
 
+# Rewrite record lifecycle. Only APPROVED records are ever written to the manuscript.
+#   verified        -> passed the gate; an unreviewed suggestion awaiting the author
+#   needs_revision  -> failed the gate; may only be approved with force + reason
+#   approved        -> the author explicitly approved it (accept / custom / delete)
+#   applied         -> written to disk
+#   dismissed       -> author kept the original
+#   orphaned        -> its paragraph changed or vanished; never applied (state.py archives it)
+STATUS_VERIFIED = "verified"
+STATUS_NEEDS_REVISION = "needs_revision"
+STATUS_APPROVED = "approved"
+STATUS_APPLIED = "applied"
+STATUS_DISMISSED = "dismissed"
+STATUS_ORPHANED = "orphaned"
+STATUS_SUGGEST_KEEP = "suggest_keep"  # LLM triage: KEEP_VOICE — author confirms (dismiss) or rules it voice
+
+_BLOCK_SYNTAX_RE = re.compile(r"\s*(?:#|\*\s*\*\s*\*|-{3,}|<!--|`{3}|~{3}|>|\||\[\^)")
+
+LLM_ACTIONS = {"KEEP_VOICE": "keep_voice", "CUT_SPAN": "cut_span", "SURGICAL_REWRITE": "surgical"}
+
+
+def resolve_llm_action(para: Paragraph, item: dict[str, Any]) -> tuple[str, str, bool, list[int] | None]:
+    """Turn an LLM triage item into (action, proposed_text, allow_delete, target_sentences).
+
+    CUT_SPAN and SURGICAL_REWRITE are rebuilt by the tool from sentence indices, so every sentence
+    the LLM did not name is copied byte-for-byte. A legacy free-form `proposed_text` with no action is
+    still accepted as 'rewrite' but gets the strict free-form gate (cut cap, full diff).
+    """
+    raw = str(item.get("action", "") or "").strip().upper()
+    if not raw:
+        if "proposed_text" not in item:
+            raise ValueError("action required: KEEP_VOICE, CUT_SPAN, or SURGICAL_REWRITE")
+        return "rewrite", str(item.get("proposed_text", "")), bool(item.get("allow_delete", False)), None
+    if raw not in LLM_ACTIONS:
+        raise ValueError(f"Unknown action '{raw}'. Use KEEP_VOICE, CUT_SPAN, or SURGICAL_REWRITE.")
+    action = LLM_ACTIONS[raw]
+    n = len(sentence_spans(para.text))
+    if action == "keep_voice":
+        if not str(item.get("defense", "")).strip():
+            raise ValueError("KEEP_VOICE needs a one-sentence 'defense'.")
+        return action, para.text, False, []
+    if action == "cut_span":
+        if item.get("delete_paragraph"):
+            return action, "", True, list(range(n))
+        idx = item.get("cut_sentences")
+        if not isinstance(idx, list) or not idx or not all(isinstance(i, int) and not isinstance(i, bool) for i in idx):
+            raise ValueError("CUT_SPAN needs 'cut_sentences': [int, ...] or 'delete_paragraph': true.")
+        if any(not (0 <= i < n) for i in idx):
+            raise ValueError(f"CUT_SPAN sentence index out of range (paragraph has {n} sentences).")
+        if len(set(idx)) >= n:
+            return action, "", True, list(range(n))
+        return action, rebuild_paragraph(para.text, {i: "" for i in idx}), False, sorted(set(idx))
+    repl = item.get("replacements")
+    if not isinstance(repl, dict) or not repl:
+        raise ValueError('SURGICAL_REWRITE needs \'replacements\': {"<sentence index>": "<new text>"}.')
+    try:
+        mapping = {int(k): str(v) for k, v in repl.items()}
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SURGICAL_REWRITE replacement keys must be sentence indices.") from exc
+    for i, v in mapping.items():
+        if len(v.splitlines()) > 1 or any(ch in v for ch in "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"):
+            raise ValueError(f"SURGICAL_REWRITE replacement {i} contains a line break; one sentence span stays one span.")
+        if _BLOCK_SYNTAX_RE.match(v) or "```" in v or "~~~" in v or "<!--" in v:
+            raise ValueError(f"SURGICAL_REWRITE replacement {i} contains markdown block syntax.")
+    return action, rebuild_paragraph(para.text, mapping), False, sorted(mapping)
+
+
+class CompiledTargetError(RuntimeError):
+    """An apply would write into a generated build artifact."""
+
+
+class ApprovalRefused(Exception):
+    """Raised when an author approval cannot be recorded (gate failure without force, stale record)."""
+
+    def __init__(self, message: str, verification: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.verification = verification or {}
+
+
+def paragraph_anchors(manuscript: Manuscript, state: ProjectState | None = None) -> dict[str, dict[str, Any]]:
+    """Anchors for every paragraph; with `state`, remember the sequences so a later rescan can
+    re-locate records made against this exact file state."""
+    rows = [(p.id, p.file_path, p.char_start, p.content_hash) for p in manuscript.paragraphs]
+    if state is not None:
+        state.register_sequences(rows)
+    return anchors_from_rows(rows)
+
+
+def stored_suggestion_for(
+    rewrites: dict[str, Any], para: Paragraph, anchor: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Return the stored suggestion for `para`, refusing if it was generated against different text.
+
+    Never re-bind a record to whatever paragraph currently holds its ID: a delete or split
+    above it shifts IDs, and re-binding silently overwrites the wrong paragraph.
+    """
+    rec = rewrites.get(para.id)
+    if not rec or rec.get("status") not in {STATUS_VERIFIED, STATUS_NEEDS_REVISION, STATUS_APPROVED, STATUS_SUGGEST_KEEP}:
+        raise ApprovalRefused(f"No pending suggestion for {para.id}. Use a custom rewrite instead.")
+    if rec.get("status") != STATUS_SUGGEST_KEEP and not rec.get("proposed_text") and not rec.get("allow_delete"):
+        raise ApprovalRefused(f"No pending suggestion for {para.id}. Use a custom rewrite instead.")
+    if (
+        rec.get("original_hash") != para.content_hash
+        or (rec.get("file_path") and rec.get("file_path") != para.file_path)
+        or not anchor_matches(rec, anchor)
+    ):
+        raise ApprovalRefused(
+            f"Suggestion for {para.id} was written against different text (paragraph changed or IDs "
+            "shifted). Re-scan and request a fresh rewrite; it will not be applied."
+        )
+    return rec
+
+
+def record_author_approval(
+    rewrites: dict[str, Any],
+    para: Paragraph,
+    proposed_text: str,
+    verification: dict[str, Any],
+    *,
+    source: str,
+    rationale: str,
+    rules_applied: list[str],
+    allow_delete: bool,
+    force: bool = False,
+    force_reason: str = "",
+    anchor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Record an explicit author approval. Gate failures require force AND a non-empty reason."""
+    reason = (force_reason or "").strip()
+    if not verification.get("passed"):
+        if not (force and reason):
+            raise ApprovalRefused(
+                "Rewrite failed the verification gate: "
+                + "; ".join(verification.get("hard_failures", []) or ["unknown failure"])
+                + ". Revise it, or approve explicitly with force and a reason.",
+                verification,
+            )
+    entry = {
+        "paragraph_id": para.id,
+        "scene_id": para.scene_id,
+        "file_path": para.file_path,
+        "original_hash": para.content_hash,
+        "original_text": para.text,
+        "proposed_text": proposed_text,
+        "allow_delete": allow_delete,
+        "rationale": rationale,
+        "rules_applied": rules_applied,
+        "source": source,
+        "verification": verification,
+        "status": STATUS_APPROVED,
+        "anchor": stored_anchor(anchor),
+        "approved_at": utc_now_iso(),
+        "submitted_at": utc_now_iso(),
+    }
+    if not verification.get("passed"):
+        entry["forced"] = True
+        entry["force_reason"] = reason
+    prior = rewrites.get(para.id)
+    if prior and _prior_is_stale(prior, para, anchor):
+        # Applied history, or a record made for other text / another copy of repeated text:
+        # archive it (an orphaned approval is then reported), never overwrite or inherit from it.
+        archive_rewrite_record(rewrites, para.id, prior)
+    elif prior and source == "user":
+        # Keep the LLM suggestion for this exact text so undoing the author's own rewrite can
+        # restore it, however many times the author re-saved, accepted, or kept before.
+        sup = prior.get("superseded_suggestion")
+        if (
+            not sup
+            and prior.get("source", "llm") == "llm"
+            and (prior.get("proposed_text") or prior.get("allow_delete"))
+            and prior.get("status") in {STATUS_VERIFIED, STATUS_NEEDS_REVISION, STATUS_APPROVED, STATUS_DISMISSED}
+        ):
+            sup = {
+                k: prior[k] for k in ("proposed_text", "allow_delete", "rationale", "rules_applied",
+                                      "verification", "source", "submitted_at") if k in prior
+            }
+            sup["status"] = (
+                STATUS_VERIFIED if prior.get("verification", {}).get("passed") else STATUS_NEEDS_REVISION
+            )
+        if sup:
+            entry["superseded_suggestion"] = sup
+    rewrites[para.id] = entry
+    return entry
+
+
+def add_ruled_voice(voice_bible: dict[str, Any] | None, rule_id: str, phrase: str, why: str = "") -> dict[str, Any]:
+    """Record a book-wide 'Rule as author voice' ruling (rule_id + phrase, '*' = every match)."""
+    vb = dict(voice_bible or {})
+    rulings = [r for r in vb.get("ruled_voice", []) if isinstance(r, dict)]
+    entry = {"rule_id": rule_id, "phrase": (phrase or "*").strip().lower() or "*", "why": why, "ruled_at": utc_now_iso()}
+    if not any(r.get("rule_id") == entry["rule_id"] and r.get("phrase") == entry["phrase"] for r in rulings):
+        rulings.append(entry)
+    vb["ruled_voice"] = rulings
+    return vb
+
+
+def _prior_is_stale(prior: dict[str, Any], para: Paragraph, anchor: dict[str, Any] | None) -> bool:
+    return (
+        prior.get("status") == STATUS_APPLIED
+        or prior.get("original_hash") != para.content_hash
+        or (bool(prior.get("file_path")) and prior.get("file_path") != para.file_path)
+        or not anchor_matches(prior, anchor)
+    )
+
+
+def suggestion_text_matches(stored: str, seen: Any) -> bool:
+    """True when the text the author saw is exactly the stored suggestion.
+
+    Only line endings and outer whitespace are normalised: an inserted paragraph break is a
+    structural change (a SPLIT) the author must see, so it must not compare equal.
+    """
+    if not isinstance(seen, str):
+        return False
+    def _norm(t: str) -> str:
+        return t.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return _norm(stored) == _norm(seen)
+
+
+def record_dismissal(
+    rewrites: dict[str, Any], para: Paragraph, anchor: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Mark `para` as kept-original without laundering a stale record.
+
+    A prior record made against different text (IDs shifted) or applied history is archived
+    first, so its proposed_text/verification can never be re-stamped with the current hash.
+    """
+    prior = rewrites.get(para.id)
+    if prior and _prior_is_stale(prior, para, anchor):
+        archive_rewrite_record(rewrites, para.id, prior)
+    entry = rewrites.get(para.id, {})
+    for k in ("approved_at", "forced", "force_reason"):
+        entry.pop(k, None)
+    entry.update({
+        "paragraph_id": para.id,
+        "scene_id": para.scene_id,
+        "file_path": para.file_path,
+        "original_hash": para.content_hash,
+        "original_text": para.text,
+        "status": STATUS_DISMISSED,
+        "anchor": stored_anchor(anchor),
+        "updated_at": utc_now_iso(),
+    })
+    rewrites[para.id] = entry
+    return entry
+
+
 def _extract_entities(text: str) -> set[str]:
     ents: set[str] = set()
     for m in ENTITY_RE.finditer(text):
@@ -72,6 +327,26 @@ def _extract_entities(text: str) -> set[str]:
         if val not in COMMON_CAPS:
             ents.add(val)
     return ents
+
+
+def _scene_craft_notes(para: Paragraph, manuscript: Manuscript | None) -> str:
+    if manuscript is None:
+        return ""
+    for sc in manuscript.scenes:
+        if sc.id == para.scene_id:
+            return getattr(sc, "craft_notes", "") or ""
+    return ""
+
+
+def is_ruled_voice(finding: dict[str, Any], voice_bible: dict[str, Any] | None) -> bool:
+    """True if the author ruled this rule/phrase as deliberate voice book-wide."""
+    for r in (voice_bible or {}).get("ruled_voice", []) or []:
+        if not isinstance(r, dict) or r.get("rule_id") != finding.get("rule_id"):
+            continue
+        phrase = " ".join((r.get("phrase") or "*").split()).lower()
+        if phrase == "*" or phrase in " ".join(str(finding.get("match", "")).split()).lower():
+            return True
+    return False
 
 
 def _scene_context_text(para: Paragraph, manuscript: Manuscript | None) -> tuple[str, str, bool, bool]:
@@ -91,58 +366,6 @@ def _scene_context_text(para: Paragraph, manuscript: Manuscript | None) -> tuple
     return para.text, "", False, False
 
 
-def _check_invented_facts(
-    scene_text: str,
-    proposed_text: str,
-    allow_new_facts: bool,
-) -> tuple[list[str], list[str]]:
-    """Detect newly invented entities, numbers, times/seasons/counts, and concrete props."""
-    hard: list[str] = []
-    warns: list[str] = []
-    scene_low = scene_text.lower()
-    prop_low = proposed_text.lower()
-
-    # 1. Newly invented proper nouns / named entities
-    scene_ents = {e.lower() for e in _extract_entities(scene_text)}
-    new_ents = sorted(
-        e for e in _extract_entities(proposed_text)
-        if e.lower() not in scene_ents and e.lower() not in scene_low
-    )
-    if new_ents:
-        msg = f"Invented proper noun(s) absent from scene: {', '.join(new_ents[:4])}"
-        (warns if allow_new_facts else hard).append(msg)
-
-    # 2. Newly invented digits
-    scene_nums = set(NUMBER_RE.findall(scene_text))
-    new_nums = sorted(set(NUMBER_RE.findall(proposed_text)) - scene_nums)
-    if new_nums:
-        msg = f"Invented number(s) absent from scene: {', '.join(new_nums[:4])}"
-        (warns if allow_new_facts else hard).append(msg)
-
-    # 3. Newly invented clock times, seasons, calendar markers, or counts ('twice', 'autumn', 'six', 'o'clock')
-    scene_times = {m.group(0).lower() for m in INVENTED_TIME_OR_COUNT_RE.finditer(scene_low)}
-    new_times = sorted({
-        m.group(0).lower()
-        for m in INVENTED_TIME_OR_COUNT_RE.finditer(prop_low)
-        if m.group(0).lower() not in scene_times
-    })
-    if new_times:
-        msg = f"Invented time/season/count detail(s) absent from scene: {', '.join(new_times[:5])}"
-        (warns if allow_new_facts else hard).append(msg)
-
-    # 4. Newly invented concrete setting/vehicle/room props ('passenger seat', 'parking garage', 'nightstand')
-    new_props = [
-        prop for prop in CONCRETE_PROP_WATCHLIST
-        if re.search(rf"\b{re.escape(prop)}\b", prop_low)
-        and not re.search(rf"\b{re.escape(prop)}\b", scene_low)
-    ]
-    if new_props:
-        msg = f"Invented concrete prop/setting absent from scene: {', '.join(new_props[:4])}"
-        (warns if allow_new_facts else hard).append(msg)
-
-    return hard, warns
-
-
 def verify_rewrite(
     para: Paragraph,
     proposed_text: str,
@@ -153,8 +376,18 @@ def verify_rewrite(
     allow_length_change: bool = False,
     allow_delete: bool = False,
     allow_new_facts: bool = False,
+    author: bool = False,
+    action: str = "rewrite",
+    target_sentences: list[int] | None = None,
+    llm: bool = False,
 ) -> dict[str, Any]:
-    """Re-score a proposed rewrite against static rules, closers, echo banlist, and anti-invention laws."""
+    """Re-score a proposed rewrite: defect counts, closers, echoes, and fidelity invariants.
+
+    `author=True` marks the author's own decision (CLI decide / live workbench): judgment checks
+    become warnings. LLM submissions (`author=False`) get every check as a hard gate.
+    `action` is 'rewrite' (free-form), 'surgical' (sentence-scoped; `target_sentences` lists the
+    only sentences allowed to change) or 'cut_span' (pure deletion of whole sentences).
+    """
     proposed_clean = proposed_text.strip()
     orig_report = scan_report.get("paragraphs", {}).get(para.id, {})
     score_before_hint = orig_report.get("priority_score", 0)
@@ -171,14 +404,29 @@ def verify_rewrite(
                 "score_delta": 100,
             }
         hard_del: list[str] = []
+        warn_del: list[str] = []
         if voice_bible:
             for term in voice_bible.get("preserve_terms", []):
                 if term in para.text:
                     hard_del.append(f"Deleting paragraph would drop required preserve_term '{term}'.")
+        if ((voice_bible or {}).get("engine") or {}).get("require_spacy") and not fidelity_backend_ok():
+            hard_del.append("Fidelity check DID NOT RUN: spaCy + en_core_web_sm are required (require_spacy) but unavailable.")
+        scene_for_del, _f, _c, _s = _scene_context_text(para, manuscript)
+        reasons = check_delete(para.text, scene_for_del)
+        if reasons:
+            msg = f"Deleting this paragraph removes story content ({', '.join(reasons)}); only the author may delete it."
+            (warn_del if author else hard_del).append(msg)
+        if llm and para.word_count > 40 and not any(
+            f.get("category") == "closer" for f in orig_report.get("findings", [])
+        ):
+            hard_del.append(
+                f"An LLM may not delete a {para.word_count}-word paragraph; only short flagged closers/summaries "
+                "can be cut whole. Cut specific sentences, or leave it to the author."
+            )
         return {
             "passed": len(hard_del) == 0,
             "hard_failures": hard_del,
-            "warnings": [],
+            "warnings": warn_del,
             "deleted": True,
             "score_before": score_before_hint,
             "score_after": 0,
@@ -258,42 +506,59 @@ def verify_rewrite(
     hard_failures: list[str] = []
     warnings: list[str] = []
 
-    before_rule_matches = {(f["rule_id"], f["match"].lower()) for f in before["findings"]}
+    # Book-wide "Rule as author voice" rulings never count against a rewrite.
+    before_findings = [f for f in before["findings"] if not is_ruled_voice(f, voice_bible)]
+    after_findings = [f for f in after_findings if not is_ruled_voice(f, voice_bible)]
 
-    # 1. Did the rewrite introduce ANY brand-new severe or structural tell?
-    new_severe = [
-        f for f in after_findings
-        if f["severity"] == "severe" and (f["rule_id"], f["match"].lower()) not in before_rule_matches
-    ]
-    new_structural = [
-        f for f in after_findings
-        if f["severity"] == "structural" and (f["rule_id"], f["match"].lower()) not in before_rule_matches
-    ]
-    if new_severe:
-        samples = ", ".join(f"{f['rule_name']}: '{f['match']}'" for f in new_severe[:3])
-        hard_failures.append(f"Rewrite introduced new severe defect(s): {samples}")
+    def _defects(fs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [f for f in fs if f["severity"] in {"severe", "structural"}]
 
-    before_lex = before["metrics"]["severe"] + before["metrics"]["structural"]
-    after_lex = after_severe + after_structural
-    if after_lex > before_lex:
-        samples = ", ".join(f"{f['rule_name']}: '{f['match']}'" for f in (new_severe + new_structural)[:4])
-        hard_failures.append(
-            f"Hard/structural defects increased ({before_lex} -> {after_lex}): {samples or 'check structural hits'}"
-        )
-    elif new_structural:
-        samples = ", ".join(f"'{f['match']}'" for f in new_structural[:3])
-        warnings.append(f"Introduced new structural/corpus hit(s): {samples}")
+    before_def = _defects(before_findings)
+    after_def = _defects(after_findings)
+    before_matches = {(f["rule_id"], f["match"].lower()) for f in before_def}
+    introduced = [f for f in after_def if (f["rule_id"], f["match"].lower()) not in before_matches]
+    before_lex, after_lex = len(before_def), len(after_def)
 
-    # 2. Did the rewrite FAIL to fix an existing non-corpus defect (e.g. leaving a tautology or grammar bug unfixed)?
-    unresolved = [
-        f for f in after_findings
-        if f["severity"] in {"severe", "structural"}
-        and f["rule_id"] != "kobak_corpus"
-        and f["rule_id"] in {bf["rule_id"] for bf in before["findings"]}
-    ]
-    if unresolved:
-        samples = ", ".join(f"{f['rule_name']} ('{f['match']}')" for f in unresolved[:3])
-        hard_failures.append(f"Rewrite left existing defect(s) unresolved: {samples}")
+    # 1. Instance-count non-regression on objective DEFECTS (shapes never block).
+    if introduced or after_lex > before_lex:
+        samples = ", ".join(f"{f['rule_name']}: '{f['match']}'" for f in introduced[:4]) or "see remaining findings"
+        hard_failures.append(f"Rewrite introduced defect(s) ({before_lex} -> {after_lex}): {samples}")
+    elif before_lex and after_lex >= before_lex:
+        samples = ", ".join(f"{f['rule_name']} ('{f['match']}')" for f in after_def[:3])
+        msg = f"Rewrite left existing defect(s) unresolved: {samples}"
+        (hard_failures if llm else warnings).append(msg)
+
+    # 1b. Sentence-scope invariant: only declared sentences may change; cuts are visible.
+    orig_sentences = len(sentence_spans(para.text))
+    changed = changed_sentence_indices(para.text, proposed_clean)
+    if action == "surgical" and target_sentences is not None:
+        stray = [i for i in changed if i not in set(target_sentences)]
+        if stray:
+            hard_failures.append(f"Sentence(s) outside the declared targets were modified: {stray}")
+    if llm and not allow_length_change and action == "rewrite" and orig_sentences >= 2:
+        kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
+        if kept_ratio < 0.65:
+            hard_failures.append(
+                f"Free-form rewrite removes {round((1 - kept_ratio) * 100)}% of a {orig_sentences}-sentence paragraph; "
+                "submit it as CUT_SPAN (whole sentences) or SURGICAL_REWRITE so the cut is explicit."
+            )
+    if llm and action in {"cut_span", "surgical"} and orig_sentences >= 3:
+        kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
+        if kept_ratio < 0.5 or len(changed) * 2 > orig_sentences:
+            hard_failures.append(
+                f"Edit removes or rewrites too much of a {orig_sentences}-sentence paragraph "
+                f"({len(changed)} sentences, {round((1 - kept_ratio) * 100)}% of words); an LLM may trim, "
+                "not gut, a paragraph. Leave larger cuts to the author."
+            )
+    if llm:
+        # The edited text must still parse as plain prose paragraphs: no fences, headings, rules,
+        # tables, quotes-blocks, comments, or exotic line separators that change how the file parses.
+        if any(ch in proposed_clean for ch in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"):
+            hard_failures.append("Rewrite contains a non-newline line separator (U+2028/U+2029 etc.).")
+        for seg in segments:
+            if any(_BLOCK_SYNTAX_RE.match(line) for line in seg.splitlines() if line.strip()) or len(seg.splitlines()) > 1:
+                hard_failures.append("Rewrite introduces markdown block syntax or a line break inside a paragraph.")
+                break
 
     # 3. Did the rewrite inject any manuscript-wide echoed phrase or top pet word?
     echoes = scan_report.get("cross_chapter_echoes", {})
@@ -316,10 +581,22 @@ def verify_rewrite(
             "Rewrite injected manuscript-wide overused echo(es): " + ", ".join(injected_echoes[:4])
         )
 
-    # 4. Anti-Invention / Continuity Hallucination Guard
-    inv_hard, inv_warn = _check_invented_facts(scene_text, proposed_clean, allow_new_facts=allow_new_facts)
-    hard_failures.extend(inv_hard)
-    warnings.extend(inv_warn)
+    # 4. Fidelity: open-set grounding (names, numbers, time markers, quotes, speakers, POV, tense)
+    fid = check_fidelity(
+        para.text,
+        proposed_clean,
+        scene_text,
+        craft_notes=_scene_craft_notes(para, manuscript),
+        allow_new_facts=allow_new_facts,
+        strict=llm,
+        require_spacy=bool(((voice_bible or {}).get("engine") or {}).get("require_spacy")),
+    )
+    if author:
+        # The author's own judgment: POV/tense notes become warnings, never blocks.
+        warnings.extend(h for h in fid["hard"] if h.startswith(("POV drift", "Tense drift")))
+        fid["hard"] = [h for h in fid["hard"] if not h.startswith(("POV drift", "Tense drift"))]
+    hard_failures.extend(fid["hard"])
+    warnings.extend(fid["warnings"])
 
     # 5. Em-dash inflation guard
     macro_signals = {w["signal"] for w in scan_report.get("macro_warnings", [])}
@@ -366,6 +643,10 @@ def verify_rewrite(
         "passed": len(hard_failures) == 0,
         "hard_failures": hard_failures,
         "warnings": warnings,
+        "new_nouns": fid["new_nouns"],
+        "fidelity_backend": fid["backend"],
+        "changed_sentences": changed,
+        "action": action,
         "deleted": False,
         "split_paragraphs": len(segments),
         "score_before": score_before,
@@ -431,6 +712,7 @@ def submit_and_verify_rewrites(
     rewrites_store = state.load_rewrites()
     queue = state.load_queue()
     p_map = manuscript.paragraph_map()
+    anchors = paragraph_anchors(manuscript, state)
 
     results: list[dict[str, Any]] = []
     passed_count = 0
@@ -445,7 +727,15 @@ def submit_and_verify_rewrites(
 
         para = p_map[pid]
         expected_hash = item.get("original_hash")
-        if expected_hash and expected_hash != para.content_hash:
+        if not expected_hash:
+            results.append({
+                "paragraph_id": pid,
+                "passed": False,
+                "error": "original_hash required (copy passage.content_hash from the packet).",
+            })
+            failed_count += 1
+            continue
+        if expected_hash != para.content_hash:
             results.append({
                 "paragraph_id": pid,
                 "passed": False,
@@ -454,21 +744,66 @@ def submit_and_verify_rewrites(
             failed_count += 1
             continue
 
-        proposed = item.get("proposed_text", "")
-        allow_del = bool(item.get("allow_delete", False))
-        verification = verify_rewrite(
-            para,
-            proposed,
-            profile,
-            scan_report,
-            voice_bible=voice_bible,
-            manuscript=manuscript,
-            allow_length_change=bool(item.get("allow_length_change", False)),
-            allow_delete=allow_del,
-            allow_new_facts=bool(item.get("allow_new_facts", False)),
-        )
+        try:
+            action, proposed, allow_del, targets = resolve_llm_action(para, item)
+        except ValueError as exc:
+            results.append({"paragraph_id": pid, "passed": False, "error": str(exc)})
+            failed_count += 1
+            continue
 
-        status = "verified" if verification["passed"] else "needs_revision"
+        if action == "keep_voice":
+            verification = {
+                "passed": True, "hard_failures": [], "warnings": [], "action": "keep_voice",
+                "defense": str(item.get("defense", "")).strip(),
+            }
+        else:
+            # The LLM may not relax its own gate: allow_new_facts / allow_length_change are
+            # author-only switches and are ignored on this path even if the payload sets them.
+            verification = verify_rewrite(
+                para,
+                proposed,
+                profile,
+                scan_report,
+                voice_bible=voice_bible,
+                manuscript=manuscript,
+                allow_length_change=False,
+                allow_delete=allow_del,
+                allow_new_facts=False,
+                llm=True,
+                action=action,
+                target_sentences=targets,
+            )
+        if action != "keep_voice" and proposed.strip():
+            ext_hard, ext_warn = run_external_verifiers(state.dir, proposed, project_root=_project_dir(state))
+            if ext_hard:
+                verification["hard_failures"] = list(verification.get("hard_failures", [])) + ext_hard
+                verification["passed"] = False
+            if ext_warn:
+                verification.setdefault("warnings", []).extend(ext_warn)
+        ignored_flags = [f for f in ("allow_new_facts", "allow_length_change") if item.get(f)]
+        if ignored_flags:
+            verification.setdefault("warnings", []).append(
+                f"Ignored author-only flag(s) in LLM submission: {', '.join(ignored_flags)}"
+            )
+
+        prior = rewrites_store.get(pid)
+        if prior and _prior_is_stale(prior, para, anchors.get(pid)):
+            archive_rewrite_record(rewrites_store, pid, prior)
+            prior = None
+        if prior and prior.get("status") in {STATUS_APPROVED, STATUS_DISMISSED}:
+            # The author already decided on this exact text; an LLM may not overwrite that.
+            results.append({
+                "paragraph_id": pid,
+                "passed": False,
+                "error": "Author already decided this paragraph; undo that decision first.",
+            })
+            failed_count += 1
+            continue
+
+        if action == "keep_voice":
+            status = STATUS_SUGGEST_KEEP
+        else:
+            status = STATUS_VERIFIED if verification["passed"] else STATUS_NEEDS_REVISION
         known_ed = directive_id_set()
         rules_applied = [str(r).strip() for r in item.get("rules_applied", []) if str(r).strip()]
         unknown_ed = [r for r in rules_applied if r not in known_ed]
@@ -477,16 +812,22 @@ def submit_and_verify_rewrites(
                 f"Unknown editorial_corpus rule ID(s) cited: {', '.join(unknown_ed)}"
             )
 
+        cur_anchor = anchors.get(pid, {})
         rewrites_store[pid] = {
             "paragraph_id": pid,
+            "anchor": stored_anchor(cur_anchor),
             "scene_id": para.scene_id,
             "file_path": para.file_path,
             "original_hash": para.content_hash,
             "original_text": para.text,
             "proposed_text": proposed.strip(),
             "allow_delete": allow_del,
-            "rationale": item.get("rationale", ""),
+            "rationale": item.get("rationale", "") or item.get("defense", ""),
             "rules_applied": rules_applied,
+            "source": "llm",
+            "action": action,
+            "target_sentences": targets,
+            "suggest_rule_as_voice": item.get("suggest_rule_as_voice") if action == "keep_voice" else None,
             "verification": verification,
             "status": status,
             "submitted_at": utc_now_iso(),
@@ -505,14 +846,15 @@ def submit_and_verify_rewrites(
 
     state.save_rewrites(rewrites_store)
 
-    submitted_scenes = set(payload.get("scene_ids", []))
-    failed_scenes = {
-        p_map[r["paragraph_id"]].scene_id
-        for r in results
-        if not r.get("passed") and r.get("paragraph_id") in p_map
-    }
+    # A scene leaves the queue only when EVERY candidate paragraph in it has a live triage record
+    # (suggestion, keep-voice, or author decision) — declaring scene_ids alone changes nothing.
+    para_reports = scan_report.get("paragraphs", {})
+    triaged_statuses = {STATUS_VERIFIED, STATUS_SUGGEST_KEEP, STATUS_APPROVED, STATUS_DISMISSED, STATUS_APPLIED}
     for q_item in queue["items"]:
-        if q_item["scene_id"] in submitted_scenes and q_item["scene_id"] not in failed_scenes:
+        cand = [pid for pid in q_item.get("paragraph_ids", []) if para_reports.get(pid, {}).get("is_candidate")]
+        if not cand or q_item["status"] not in {"pending", "audited"}:
+            continue
+        if all(rewrites_store.get(pid, {}).get("status") in triaged_statuses for pid in cand):
             q_item["status"] = "rewritten"
             q_item["updated_at"] = utc_now_iso()
     state.save_queue(queue)
@@ -559,13 +901,18 @@ def generate_unified_diff(
     manuscript: Manuscript,
     only_paragraph_ids: set[str] | None = None,
 ) -> str:
-    """Produce standard unified diff for all verified, unapplied rewrites."""
+    """Preview diff for gate-passed suggestions and author-approved rewrites (read-only)."""
     rewrites = state.load_rewrites()
     p_map = manuscript.paragraph_map()
+    anchors = paragraph_anchors(manuscript, state)
 
     by_file: dict[Path, list[tuple[Paragraph, dict[str, Any]]]] = defaultdict(list)
     for pid, rw in rewrites.items():
-        if rw.get("status") != "verified":
+        if rw.get("status") not in {STATUS_VERIFIED, STATUS_APPROVED}:
+            continue
+        if rw.get("original_hash") != getattr(p_map.get(pid), "content_hash", None):
+            continue
+        if rw.get("file_path") != p_map[pid].file_path or not anchor_matches(rw, anchors.get(pid)):
             continue
         if only_paragraph_ids and pid not in only_paragraph_ids:
             continue
@@ -596,23 +943,81 @@ def apply_verified_rewrites(
     dry_run: bool = False,
     backup: bool = True,
     only_paragraph_ids: set[str] | None = None,
+    allow_compiled: bool = False,
 ) -> dict[str, Any]:
-    """Atomically patch verified rewrites (including splits and deletes) back into source files."""
+    """Atomically patch AUTHOR-APPROVED rewrites (including splits and deletes) into source files.
+
+    Gate-passed suggestions (`verified`) are never written: the author must approve each one
+    via `decide`, the live workbench, or `apply-decisions`.
+    """
     rewrites = state.load_rewrites()
     p_map = manuscript.paragraph_map()
+    anchors = paragraph_anchors(manuscript, state)
 
+    unplaceable_approvals = 0
     by_file: dict[Path, list[tuple[Paragraph, dict[str, Any]]]] = defaultdict(list)
     for pid, rw in rewrites.items():
-        if rw.get("status") != "verified":
+        if rw.get("status") != STATUS_APPROVED:
             continue
         if only_paragraph_ids and pid not in only_paragraph_ids:
             continue
         if pid not in p_map:
+            unplaceable_approvals += 1  # its paragraph no longer exists: never a silent no-op
+            continue
+        if not rw.get("allow_delete") and rw.get("proposed_text", "").strip() == p_map[pid].text.strip():
+            continue  # identical to the original: nothing to write
+        if rw.get("file_path") != p_map[pid].file_path:
+            unplaceable_approvals += 1  # IDs renumbered across files: never write into another file
+            continue
+        if rw.get("original_hash") != p_map[pid].content_hash:
+            # Paragraph changed since approval: skip it and still apply the rest.
+            unplaceable_approvals += 1
+            continue
+        if not anchor_matches(rw, anchors.get(pid)):
+            # Duplicated text whose neighbours changed: cannot prove this is the paragraph the
+            # author approved, so never write it (a rescan archives it as orphaned).
+            unplaceable_approvals += 1
             continue
         by_file[Path(p_map[pid].file_path)].append((p_map[pid], rw))
 
+    # Pending suggestions that match live text but were never approved: report them so a
+    # zero-write apply is never a silent no-op.
+    skipped_unapproved = sum(
+        1 for pid, rw in rewrites.items()
+        if rw.get("status") in {STATUS_VERIFIED, STATUS_NEEDS_REVISION}
+        and pid in p_map
+        and (not only_paragraph_ids or pid in only_paragraph_ids)
+        and rw.get("original_hash") == p_map[pid].content_hash
+    )
+    hints = []
+    if skipped_unapproved:
+        hints.append(
+            f"{skipped_unapproved} suggestion(s) await author approval and were not applied. "
+            "Review with `review-one`, then `decide --action accept|custom|delete`."
+        )
+    if unplaceable_approvals:
+        hints.append(
+            f"{unplaceable_approvals} approved rewrite(s) could not be placed (paragraph changed or "
+            "repeated text moved); re-scan and re-approve them."
+        )
+    hint = " ".join(hints)
+
     if not by_file:
-        return {"files_modified": 0, "paragraphs_applied": 0, "backups": [], "dry_run": dry_run}
+        return {
+            "files_modified": 0, "paragraphs_applied": 0, "backups": [], "dry_run": dry_run,
+            "skipped_unapproved": skipped_unapproved, "unplaceable_approvals": unplaceable_approvals,
+            "hint": hint,
+        }
+
+    compiled = set(getattr(manuscript, "compiled_files", []) or [])
+    blocked = sorted(str(f) for f in by_file if str(f) in compiled)
+    if blocked and not allow_compiled and not dry_run:
+        raise CompiledTargetError(
+            "Refusing to edit generated file(s) "
+            + ", ".join(Path(b).name for b in blocked)
+            + ": they are rebuilt from the project's sources and your edits would be lost. Point the tool at "
+            "the source files (scan --source drafts|manuscript), or pass --allow-compiled to edit anyway."
+        )
 
     planned: list[tuple[Path, str, list[tuple[Paragraph, dict[str, Any]]]]] = []
     for fpath in sorted(by_file):
@@ -622,6 +1027,7 @@ def apply_verified_rewrites(
     backups: list[str] = []
     applied_pids: list[str] = []
 
+    post_hook: dict[str, Any] | None = None
     if not dry_run:
         backup_dir = state.dir / "backups" / utc_now_iso().replace(":", "-")[:19]
         for fpath, patched, pairs in planned:
@@ -651,6 +1057,9 @@ def apply_verified_rewrites(
                 applied_pids.append(para.id)
 
         state.save_rewrites(rewrites)
+        post_hook = run_post_apply_hook(state.dir, project_dir=_project_dir(state))
+        if post_hook and (not post_hook.get("ran") or post_hook.get("returncode") != 0):
+            post_hook["failed"] = True
 
         queue = state.load_queue()
         applied_scenes = {p_map[pid].scene_id for pid in applied_pids}
@@ -663,7 +1072,18 @@ def apply_verified_rewrites(
         for _, _, pairs in planned:
             applied_pids.extend(para.id for para, _ in pairs)
 
+    if post_hook and post_hook.get("failed"):
+        tail = " / ".join(post_hook.get("output_tail") or [post_hook.get("error", "")])
+        hint = (hint + " " if hint else "") + (
+            f"POST-APPLY HOOK FAILED (exit {post_hook.get('returncode', 'did not run')}): {tail}. "
+            "The edit IS applied; the gate did not pass."
+        )
     return {
+        "skipped_unapproved": skipped_unapproved,
+        "unplaceable_approvals": unplaceable_approvals,
+        "hint": hint,
+        "post_apply_hook": post_hook,
+        "post_apply_hook_failed": bool(post_hook and post_hook.get("failed")),
         "files_modified": len(planned),
         "paragraphs_applied": len(applied_pids),
         "applied_paragraph_ids": applied_pids,
@@ -683,6 +1103,7 @@ def import_workbench_decisions(
     voice_bible = state.load_voice_bible()
     rewrites = state.load_rewrites()
     p_map = manuscript.paragraph_map()
+    anchors = paragraph_anchors(manuscript, state)
 
     accepted = 0
     custom = 0
@@ -695,25 +1116,64 @@ def import_workbench_decisions(
         if not pid or pid not in p_map:
             continue
         para = p_map[pid]
-        if action == "dismissed":
-            entry = rewrites.get(pid, {})
-            entry.update({
+        # Every decision must prove it was made against this paragraph's current text;
+        # a missing hash would let a stale export bind to whatever now holds this ID.
+        exported_hash = d.get("original_hash")
+        if (
+            not exported_hash
+            or exported_hash != para.content_hash
+            or not valid_decision_anchor(d.get("anchor"))
+            or not anchor_matches({"anchor": d.get("anchor")}, anchors.get(pid))
+        ):
+            warnings.append({
                 "paragraph_id": pid,
-                "scene_id": para.scene_id,
-                "file_path": para.file_path,
-                "original_hash": para.content_hash,
-                "original_text": para.text,
-                "status": "dismissed",
-                "updated_at": utc_now_iso(),
+                "hard_failures": [
+                    "Decision has no original_hash, the paragraph changed since export, or its "
+                    "repeated text moved (anchor mismatch); skipped."
+                ],
+                "warnings": [],
             })
-            rewrites[pid] = entry
+            continue
+        if action == "dismissed":
+            record_dismissal(rewrites, para, anchors.get(pid))
             dismissed += 1
             continue
 
-        proposed = (d.get("proposed_text") or "").strip()
-        allow_del = bool(d.get("allow_delete", False)) or (action == "delete")
-        if not proposed and not allow_del:
+        if action not in {"accepted", "custom", "delete"}:
+            warnings.append({"paragraph_id": pid, "hard_failures": [f"Unknown action '{action}'"], "warnings": []})
             continue
+        prior = rewrites.get(pid, {})
+        if action == "accepted":
+            try:
+                rec = stored_suggestion_for(rewrites, para, anchors.get(pid))
+            except ApprovalRefused as exc:
+                warnings.append({"paragraph_id": pid, "hard_failures": [str(exc)], "warnings": []})
+                continue
+            if rec.get("status") == STATUS_SUGGEST_KEEP:
+                record_dismissal(rewrites, para, anchors.get(pid))  # accepting KEEP_VOICE = keep original
+                dismissed += 1
+                continue
+            if not suggestion_text_matches(rec.get("proposed_text", ""), d.get("proposed_text")):
+                warnings.append({
+                    "paragraph_id": pid,
+                    "hard_failures": ["Stored suggestion differs from the text you accepted; skipped. Re-export."],
+                    "warnings": [],
+                })
+                continue
+            proposed = rec.get("proposed_text", "")
+            allow_del = bool(rec.get("allow_delete", False))
+            rationale = rec.get("rationale", "")
+            rules = rec.get("rules_applied", [])
+            source = rec.get("source", "llm")
+        else:
+            proposed = (d.get("proposed_text") or "").strip() if action == "custom" else ""
+            allow_del = action == "delete"
+            if not proposed and not allow_del:
+                continue
+            rationale = "Author deleted paragraph" if allow_del else "Author custom rewrite"
+            rules = []
+            source = "user"
+
         ver = verify_rewrite(
             para,
             proposed,
@@ -722,33 +1182,44 @@ def import_workbench_decisions(
             voice_bible=voice_bible,
             manuscript=manuscript,
             allow_delete=allow_del,
-            allow_new_facts=(action == "custom"),  # Author's own hand-written edits may add facts
+            # A decisions file can be hand-written by anyone (including an agent), so it gets the
+            # full gate: no relaxed fact check and no forced approvals. Use the live workbench or
+            # an interactive `decide` for those.
+            allow_new_facts=False,
         )
-        if not ver["passed"] or ver["warnings"]:
-            warnings.append({
-                "paragraph_id": pid,
-                "hard_failures": ver["hard_failures"],
-                "warnings": ver["warnings"],
-            })
-
-        rewrites[pid] = {
-            "paragraph_id": pid,
-            "scene_id": para.scene_id,
-            "file_path": para.file_path,
-            "original_hash": para.content_hash,
-            "original_text": para.text,
-            "proposed_text": proposed,
-            "allow_delete": allow_del,
-            "rationale": (
-                rewrites.get(pid, {}).get("rationale", "")
-                if action == "accepted"
-                else "Author custom rewrite"
-            ),
-            "source": "user" if action in {"custom", "delete"} else "llm",
-            "verification": ver,
-            "status": "verified",
-            "submitted_at": utc_now_iso(),
-        }
+        try:
+            record_author_approval(
+                rewrites, para, proposed, ver,
+                source=source, rationale=rationale, rules_applied=rules, allow_delete=allow_del,
+                anchor=anchors.get(pid),
+            )
+        except ApprovalRefused as exc:
+            live_prior = rewrites.get(pid)
+            if live_prior and _prior_is_stale(live_prior, para, anchors.get(pid)):
+                archive_rewrite_record(rewrites, pid, live_prior)
+                live_prior = None
+            if action != "accepted" and (not live_prior or live_prior.get("status") != STATUS_APPROVED):
+                # Keep the author's text visible for revision, but never approved. A current
+                # approval is left untouched; stale or applied priors were archived above.
+                rewrites[pid] = {
+                    "paragraph_id": pid,
+                    "anchor": stored_anchor(anchors.get(pid)),
+                    "scene_id": para.scene_id,
+                    "file_path": para.file_path,
+                    "original_hash": para.content_hash,
+                    "original_text": para.text,
+                    "proposed_text": proposed,
+                    "allow_delete": allow_del,
+                    "rationale": rationale,
+                    "source": source,
+                    "verification": ver,
+                    "status": STATUS_NEEDS_REVISION,
+                    "submitted_at": utc_now_iso(),
+                }
+            warnings.append({"paragraph_id": pid, "hard_failures": [str(exc)], "warnings": ver["warnings"]})
+            continue
+        if ver["warnings"]:
+            warnings.append({"paragraph_id": pid, "hard_failures": [], "warnings": ver["warnings"]})
         if action in {"custom", "delete"}:
             custom += 1
         else:

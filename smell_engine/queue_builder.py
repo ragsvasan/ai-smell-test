@@ -12,6 +12,7 @@ from typing import Any
 from .editorial_corpus import select_directives_for_batch
 from .parser import Manuscript, Paragraph
 from .state import ProjectState, utc_now_iso
+from .fidelity import sentence_spans
 from .static_analyzer import EM_DASH_RE, split_sentences
 
 FICTION_LLM_CHECKLIST = [
@@ -32,6 +33,30 @@ NONFICTION_LLM_CHECKLIST = [
     "Symmetric rule-of-three & mic-drop closers: Break repetitive 3-item lists and cut breathless one-sentence aphorisms at section ends.",
     "Cross-chapter echoes: Replace overused transition phrases and Kobak/pet words listed in echo_banlist below.",
 ]
+
+
+def _hard_constraints_summary(manuscript: Manuscript, limit: int = 3000) -> str:
+    """notes/hard-constraints.md of a project directory, if present (first `limit` chars)."""
+    from pathlib import Path
+
+    root = Path(manuscript.root_path)
+    root = root if root.is_dir() else root.parent
+    for cand in (root / "notes" / "hard-constraints.md", root.parent / "notes" / "hard-constraints.md"):
+        if cand.is_file():
+            text = cand.read_text(encoding="utf-8", errors="replace").strip()
+            return text[:limit] + ("\n…(truncated)" if len(text) > limit else "")
+    return ""
+
+
+def _is_candidate(report: dict) -> bool:
+    """CANDIDATE for LLM review: an objective defect, or a cluster of 3+ distinct shape signals.
+    A single rhetorical shape never makes a paragraph a target (it is usually voice)."""
+    if "is_candidate" in report:
+        # A cross-chapter echo is a book-level SHAPE (often the narrator's own tic): it adds one
+        # signal toward the 3-signal cluster, but never makes a paragraph a candidate on its own.
+        echo_bonus = 1 if report.get("echo_hits") else 0
+        return bool(report["is_candidate"]) or report.get("shape_signal_count", 0) + echo_bonus >= 3
+    return report.get("priority_score", 0) >= 10  # scans written before tiering
 
 
 def _std_dev(vals: list[int | float]) -> float:
@@ -134,8 +159,11 @@ def _select_scene_window(
         audit_entry = audits.get(pid)
         return {
             "paragraph_id": pid,
-            "role": role,  # "target" | "context"
+            "role": role,  # "candidate" (may be edited) | "context" (read-only)
             "file_path": p.file_path,
+            # Sentence indices the LLM must address for CUT_SPAN / SURGICAL_REWRITE.
+            # Same splitter the tool applies (quote-aware), so indices shown == indices applied.
+            "sentences": [s for _, _, s in sentence_spans(p.text)] if role == "candidate" else [],
             "lines": f"{p.line_start}-{p.line_end}",
             "word_count": p.word_count,
             "content_hash": p.content_hash,
@@ -165,15 +193,15 @@ def _select_scene_window(
             if pid not in p_map:
                 continue
             r = para_reports[pid]
-            is_target = r["priority_score"] >= 10 or (pid in audits)
-            out.append(pack(pid, "target" if is_target else "context"))
+            is_target = _is_candidate(r) or (pid in audits)
+            out.append(pack(pid, "candidate" if is_target else "context"))
         return out
 
     # Otherwise select highest-priority paragraphs + 1 neighbor paragraph on each side for continuity
     flagged_indices = [
         idx
         for idx, pid in enumerate(scene_para_ids)
-        if pid in para_reports and (para_reports[pid]["priority_score"] >= 12 or pid in audits)
+        if pid in para_reports and (_is_candidate(para_reports[pid]) or pid in audits)
     ]
     if not flagged_indices:
         flagged_indices = [0]
@@ -207,7 +235,7 @@ def _select_scene_window(
 
     ordered = sorted(selected_targets | selected_context)
     return [
-        pack(scene_para_ids[idx], "target" if idx in selected_targets else "context")
+        pack(scene_para_ids[idx], "candidate" if idx in selected_targets else "context")
         for idx in ordered
     ]
 
@@ -254,8 +282,10 @@ def build_next_batch(
             max_words=max(budget_left, 600),
         )
         words_in_packet = sum(p["word_count"] for p in passages)
+        scene_obj = next((sc for sc in manuscript.scenes if sc.id == item["scene_id"]), None)
         chosen_scenes.append({
             "scene_id": item["scene_id"],
+            "craft_notes": (getattr(scene_obj, "craft_notes", "") or "")[:4000],
             "chapter_id": item["chapter_id"],
             "chapter_title": item["chapter_title"],
             "scene_title": item["scene_title"],
@@ -310,7 +340,8 @@ def build_next_batch(
     )
 
     return {
-        "packet_version": 2,
+        "packet_version": 3,
+        "hard_constraints": _hard_constraints_summary(manuscript),
         "generated_at": utc_now_iso(),
         "mode": mode,
         "profile": profile,
@@ -342,18 +373,38 @@ def build_next_batch(
                 ],
             },
             "submit_rewrites": {
+                "_contract": (
+                    "Triage EVERY candidate with exactly one action. KEEP_VOICE first whenever the flagged "
+                    "shape is deliberate voice, characterization, dialogue realism, or load-bearing theme. "
+                    "CUT_SPAN deletes whole sentences by index (zero new words). SURGICAL_REWRITE replaces only "
+                    "the listed sentence indices; every other sentence is copied byte-for-byte by the tool. "
+                    "Never add names, numbers, times, quoted speech, or props absent from the scene."
+                ),
                 "scene_ids": ["ch01:s01"],
                 "rewrites": [
                     {
                         "paragraph_id": "ch01:s01:p004",
                         "original_hash": "<from passage.content_hash>",
-                        "proposed_text": "<revised paragraph text (or '' with allow_delete=true to cut a gratuitous paragraph; use \\n\\n to split an overloaded paragraph)>",
-                        "rationale": "<brief explanation of what AI/craft tells were cut>",
-                        "rules_applied": ["ED-01", "ED-08", "ED-21"],
-                        "allow_length_change": False,
-                        "allow_delete": False,
-                        "allow_new_facts": False,
-                    }
+                        "action": "KEEP_VOICE",
+                        "defense": "<one sentence: why this is the author's voice>",
+                        "suggest_rule_as_voice": {"rule_id": "<rule id>", "phrase": "<matched phrase or *>"},
+                    },
+                    {
+                        "paragraph_id": "ch01:s01:p005",
+                        "original_hash": "<hash>",
+                        "action": "CUT_SPAN",
+                        "cut_sentences": [3],
+                        "rationale": "<why the cut sentence is redundant>",
+                        "rules_applied": ["ED-08", "ED-21"],
+                    },
+                    {
+                        "paragraph_id": "ch01:s01:p006",
+                        "original_hash": "<hash>",
+                        "action": "SURGICAL_REWRITE",
+                        "replacements": {"1": "<new text for sentence 1 only>"},
+                        "rationale": "<what defect the replacement fixes>",
+                        "rules_applied": ["ED-14"],
+                    },
                 ],
             },
         },
@@ -366,6 +417,13 @@ def format_batch_markdown(packet: dict[str, Any]) -> str:
     lines.append(f"# AI-Smell Hybrid Review Packet ({packet['profile']} · mode={packet['mode']})")
     lines.append(f"Pending scenes remaining: {packet['remaining_pending_scenes']}")
     lines.append("")
+    lines.append("## Triage contract (one action per CANDIDATE)")
+    lines.append(packet["submission_schemas"]["submit_rewrites"]["_contract"])
+    lines.append("")
+    if packet.get("hard_constraints"):
+        lines.append("## Project hard constraints")
+        lines.append(packet["hard_constraints"])
+        lines.append("")
 
     if packet["macro_warnings"]:
         lines.append("## Manuscript-Wide Warnings")
@@ -420,13 +478,21 @@ def format_batch_markdown(packet: dict[str, Any]) -> str:
             f"## Scene `{sc['scene_id']}` — {sc['chapter_title']} / {sc['scene_title']} "
             f"(priority {sc['priority_score']}/100 · density {sc['lexical_density']}/1000w)"
         )
+        if sc.get("craft_notes"):
+            lines.append("**Scene craft notes (author's constraints — obey them):**")
+            lines.append(sc["craft_notes"])
+            lines.append("")
         for p in sc["passages"]:
-            tag = "TARGET" if p["role"] == "target" else "CONTEXT ONLY"
+            tag = "CANDIDATE" if p["role"] == "candidate" else "CONTEXT ONLY"
             lines.append(
                 f"### [{tag}] `{p['paragraph_id']}` (hash=`{p['content_hash']}`, "
                 f"lines {p['lines']}, score={p['priority_score']})"
             )
-            lines.append(p["text"])
+            if p.get("sentences"):
+                for i, sent in enumerate(p["sentences"]):
+                    lines.append(f"[{i}] {sent}")
+            else:
+                lines.append(p["text"])
             if p["static_findings"]:
                 lines.append("")
                 lines.append("Static flags:")

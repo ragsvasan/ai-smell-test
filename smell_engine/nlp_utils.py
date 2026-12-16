@@ -276,3 +276,51 @@ def estimate_dialogue_ratio(text: str) -> float:
         if UNQUOTED_SPEECH_TAG_RE.search(s):
             speech_words += len(s.split())
     return min(1.0, speech_words / total_words)
+
+
+# ---------------------------------------------------------------------------
+# Span typing: which characters of a paragraph are spoken (dialogue) vs narration
+# ---------------------------------------------------------------------------
+
+_CURLY_DIALOGUE_RE = re.compile(r"“[^”]*(?:”|$)", re.S)
+_DASH_SPEECH_TAG_RE = re.compile(
+    r",\s*(?:I|he|she|they|we|you|[A-Z][a-z]+)\s+(?:said|says|asked|asks|replied|whispered|told|tells|shouted)\b"
+)
+_ITALIC_SPEECH_RE = re.compile(r"(?<![*\w])\*(?![\s*])[^*]+?(?<![\s*])\*(?![*\w])")
+
+
+def dialogue_spans(text: str) -> list[tuple[int, int]]:
+    """Character spans inside quoted speech: “curly”, "straight", and *italic* speech.
+
+    An opening quote with no close (multi-paragraph speech) runs to the end of the paragraph.
+    Apostrophes are ignored: only double quotes and single-asterisk italics mark speech.
+    """
+    spans: list[tuple[int, int]] = [(m.start(), m.end()) for m in _CURLY_DIALOGUE_RE.finditer(text)]
+    open_at: int | None = None
+    for i, ch in enumerate(text):
+        if ch == '"':
+            if open_at is None:
+                open_at = i
+            else:
+                spans.append((open_at, i + 1))
+                open_at = None
+    if open_at is not None:
+        spans.append((open_at, len(text)))
+    spans.extend((m.start(), m.end()) for m in _ITALIC_SPEECH_RE.finditer(text))
+    # Dash-introduced speech ("— I'll wait, he said."): from the dash to the speech tag (or the end).
+    lead = len(text) - len(text.lstrip())
+    if text[lead:lead + 1] in {"—", "–"}:
+        tag = _DASH_SPEECH_TAG_RE.search(text, lead)
+        spans.append((lead, tag.start() if tag else len(text)))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def inside_spans(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
