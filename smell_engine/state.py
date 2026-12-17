@@ -135,7 +135,8 @@ def align_positions(old: list[str], new: list[str], weak: set[str] | frozenset[s
     are orphaned and reported instead.
 
     `weak` hashes (short paragraphs such as "I nodded.") are unique only by chance: they map only
-    when at least one side is pinned by an unchanged unique neighbour (or the file edge), so an
+    when at least one side is pinned by an unchanged unique neighbour, or by the file edge while
+    some other paragraph still aligns (never into a wholly rewritten file), so an
     approval never follows a short line into an unrelated scene after its neighbours changed.
     """
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
@@ -163,11 +164,16 @@ def align_positions(old: list[str], new: list[str], weak: set[str] | frozenset[s
             if not (prev_ok and next_ok):
                 continue
         elif h in weak:
-            prev_ok = (oi == 0 and nj == 0) or (oi > 0 and nj > 0 and unique_pin(oi - 1, nj - 1))
-            next_ok = (oi == len(old) - 1 and nj == len(new) - 1) or (
-                oi < len(old) - 1 and nj < len(new) - 1 and unique_pin(oi + 1, nj + 1)
-            )
-            if not (prev_ok or next_ok):
+            # A real unique neighbour must pin one side, or the file edge while some other paragraph
+            # still aligns, so a short line at EOF never follows into a wholly rewritten file.
+            at_start = oi == 0 and nj == 0
+            at_end = oi == len(old) - 1 and nj == len(new) - 1
+            prev_pin = oi > 0 and nj > 0 and unique_pin(oi - 1, nj - 1)
+            next_pin = oi < len(old) - 1 and nj < len(new) - 1 and unique_pin(oi + 1, nj + 1)
+            # (the edge counts while anything else in the file still aligns: an edit to the
+            # line's only neighbour must not orphan it, a wholesale rewrite must)
+            anchored = any(k != oi and old[k] not in weak for k in raw)  # a real paragraph still aligns
+            if not (prev_pin or next_pin or (at_start and at_end) or ((at_start or at_end) and anchored)):
                 continue
         out[oi] = nj
     return out
@@ -219,8 +225,11 @@ def _apply_ruled_voice(report: dict[str, Any], rulings: list[Any]) -> None:
             live = [f for f in pr["findings"] if not f.get("ruled_voice")]
             defects = sum(1 for f in live if f.get("severity") in {"severe", "structural"})
             shapes = {f["rule_id"] for f in live if f.get("tier") == "shape"} | {n.get("code") for n in pr.get("structural_notes", [])}
+            from .static_analyzer import repeated_shape_signal
+
             pr["has_defect"] = defects > 0
-            pr["is_candidate"] = defects > 0 or len(shapes) >= 3
+            pr["repeated_shape"] = repeated_shape_signal(live)
+            pr["is_candidate"] = defects > 0 or len(shapes) >= 3 or pr["repeated_shape"]
 
 
 def _refresh_ruled_aggregates(report: dict[str, Any]) -> None:

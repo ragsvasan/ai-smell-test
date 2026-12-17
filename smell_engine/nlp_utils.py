@@ -417,7 +417,7 @@ def _unquoted_speech_spans_in_sentence(sent_start: int, sent: str) -> list[tuple
     return out
 
 
-def dialogue_spans(text: str) -> list[tuple[int, int]]:
+def dialogue_spans(text: str, include_unquoted: bool = True) -> list[tuple[int, int]]:
     """Character spans inside direct speech/thought: “curly”, "straight", *italic*, — dash, and unquoted tagged speech.
 
     An opening quote with no close (multi-paragraph speech) runs to the end of the paragraph.
@@ -453,7 +453,9 @@ def dialogue_spans(text: str) -> list[tuple[int, int]]:
         spans.append((lead, tag.start() if tag else len(text)))
     # Unquoted direct speech/thought ("I'm tired, he said." / "He said, I'm tired." / "Where? Clara asked.")
     # in sentences that do not already carry explicit quote, italic, or dash dialogue markers.
-    raw_sents = split_sentence_spans(text)
+    # Detection wants it (keep narrator checks off speech); the fidelity gate does not: unquoted
+    # "speech" is narration that may be rephrased, so it must not be locked verbatim.
+    raw_sents = split_sentence_spans(text) if include_unquoted else []
     skip_next = False
     for idx_s, (sent_start, sent_end, sent) in enumerate(raw_sents):
         if skip_next:

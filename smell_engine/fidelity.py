@@ -17,7 +17,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .nlp_utils import dialogue_spans, lemma, split_sentence_spans
+from .nlp_utils import dialogue_spans as _all_speech_spans, lemma, split_sentence_spans
+
+
+def dialogue_spans(text: str) -> list[tuple[int, int]]:
+    """Marked speech only (quotes, clause italics, speech dashes): what the gate locks verbatim.
+    Unquoted tagged speech is narration here and may be rephrased."""
+    return _all_speech_spans(text, include_unquoted=False)
 
 # ---------------------------------------------------------------------------
 # Sentence-scoped editing
@@ -467,14 +473,34 @@ _IDIOM_GLUE = {"not", "never", "no", "without", "n't", "a", "an", "the", "but", 
 _SUBJ_PRONOUNS = {"he", "she", "they"}
 
 
+# Case-neutral person buckets: "washed over her" -> "She exhaled" is the same person, so the actor
+# sequence compares people, not grammatical case.
+_ACTOR_BUCKET = {"he": "he", "him": "he", "himself": "he", "she": "she", "herself": "she",
+                 "they": "they", "them": "they", "themselves": "they"}
+
+
+def _object_her_offsets(text: str) -> set[int]:
+    """Offsets of "her" used as an object ("washed over her"), not a possessive ("her hands"):
+    only the object is an actor, exactly as "him" is and "his" is not. No parser: none."""
+    nlp = _nlp()
+    if nlp is None:
+        return set()
+    return {t.idx for t in nlp(text) if t.text.lower() == "her" and t.dep_ in {"dobj", "pobj", "dative", "iobj"}}
+
+
 def _actor_sequence(text: str, known: set[str]) -> list[str]:
-    """Ordered names and he/she/they in reading order: who does what, in what order."""
+    """Ordered names and third-person pronouns (any case) in reading order: who does what, in what order."""
     names = {n.lower() for n in _proper_nouns(text, known)}
+    obj_her = _object_her_offsets(text) if re.search(r"\bher\b", text, re.IGNORECASE) else set()
     seq = []
-    for w in _WORD_RE.findall(text):
-        lw = re.sub(r"['’](?:s|m|ve|d|ll|re)$", "", w).lower()
-        if lw in names or lw in _SUBJ_PRONOUNS:
+    for m in _WORD_RE.finditer(text):
+        lw = re.sub(r"['’](?:s|m|ve|d|ll|re)$", "", m.group(0)).lower()
+        if lw in names:
             seq.append(lw)
+        elif lw in _ACTOR_BUCKET:
+            seq.append(_ACTOR_BUCKET[lw])
+        elif lw == "her" and m.start() in obj_her:
+            seq.append("she")
     return seq
 
 
@@ -580,9 +606,13 @@ _EPISTEMIC_GROUPS = {
                   "confirm", "establish", "remember", "recognize", "recognise", "see", "find"},
     "belief": {"think", "believe", "suspect", "guess", "assume", "suppose", "imagine", "feel", "sense",
                "expect", "figure", "reckon", "doubt", "fear", "hope", "wonder", "pretend", "wish"},
-    "report": {"say", "claim", "insist", "allege", "tell", "argue", "swear", "admit", "whisper", "murmur",
+    "report": {"say", "insist", "tell", "argue", "swear", "whisper", "murmur",
                "mutter", "shout", "reply", "answer", "add", "explain", "announce", "write"},
+    # Who vouches for the claim: an accusation is not a confession.
+    "allegation": {"claim", "allege", "accuse", "charge"},
+    "admission": {"admit", "confess", "concede", "acknowledge"},
 }
+_UNLEMMA_GROUPS = {"report", "allegation", "admission"}  # synonyms within these are not a shift
 _PERCEPTION = {"see", "hear", "feel", "smell", "taste", "sense", "make", "tell"}  # "could see" is a filter
 _OPERATOR_IDIOM_RE = re.compile(
     r"\b(?:at\s+all|after\s+all|all\s+right|all\s+the\s+same|each\s+other|"
@@ -647,7 +677,7 @@ def _operators(text: str) -> list[tuple[str, str, str]]:
                 continue  # "felt the boat lurch", "sensed the room go quiet": a filter word, not a belief
             group = next((g for g, vs in _EPISTEMIC_GROUPS.items() if lem in vs), None)
             if group:
-                ops.append((f"{group} ({lem})" if group != "report" else "report", _vlemma(comp), lem))
+                ops.append((f"{group} ({lem})" if group not in _UNLEMMA_GROUPS else group, _vlemma(comp), lem))
     return sorted(bounds + [o if len(o) == 3 else (*o, "") for o in ops])
 
 
@@ -725,22 +755,48 @@ def _operator_shifts(original: str, proposed: str, flagged_phrases: list[str] | 
     return [f"{', '.join(lost) or '(none)'} -> {', '.join(gained) or '(none)'}"]
 
 
-_PRONOUN_FORMS = {"he", "him", "his", "himself", "she", "her", "hers", "herself", "they", "them", "their",
-                  "theirs", "themselves", "i", "me", "my", "mine", "myself", "we", "us", "our", "ours",
-                  "ourselves", "you", "your", "yours", "yourself", "it", "its", "itself"}
+_PRONOUN_PERSON = {"he": "3m", "him": "3m", "his": "3m", "himself": "3m", "she": "3f", "her": "3f",
+                   "hers": "3f", "herself": "3f", "they": "3p", "them": "3p", "their": "3p", "theirs": "3p",
+                   "themselves": "3p", "i": "1s", "me": "1s", "my": "1s", "mine": "1s", "myself": "1s",
+                   "we": "1p", "us": "1p", "our": "1p", "ours": "1p", "ourselves": "1p", "you": "2",
+                   "your": "2", "yours": "2", "yourself": "2", "it": "3n", "its": "3n", "itself": "3n"}
+_REFLEXIVES = {w for w in _PRONOUN_PERSON if w.endswith(("self", "selves"))}
+_OBJECT_ONLY = {"him", "them", "me", "us"}
+
+
+def _object_pronouns(text: str) -> set[str]:
+    """Persons appearing as a non-reflexive object ("blamed him", "for her")."""
+    nlp = _nlp()
+    if nlp is None:
+        return {_PRONOUN_PERSON[w] for w in _WORD_RE.findall(text.lower()) if w in _OBJECT_ONLY}
+    return {_PRONOUN_PERSON[t.text.lower()] for t in nlp(text)
+            if t.text.lower() in _PRONOUN_PERSON and t.text.lower() not in _REFLEXIVES
+            and t.dep_ in {"dobj", "pobj", "dative", "iobj"}}
 
 
 def _pronoun_swaps(original: str, proposed: str) -> bool:
-    """A rewritten sentence that keeps its content but trades one pronoun for another ("his
-    passport" -> "her passport", "blamed himself" -> "blamed him")."""
+    """A rewritten sentence that keeps its content but trades whose/whom: one person's pronoun lost
+    and another's gained ("his passport" -> "her passport", even when another pronoun is trimmed
+    alongside), or a reflexive turned into an object pronoun ("blamed himself" -> "blamed him").
+    Case alone ("over her" -> "She exhaled") and a dropped reflexive ("found herself smiling" ->
+    "smiled") are not swaps."""
     from collections import Counter
 
     a_side, b_side = _changed_sides(original, proposed)
-    pa = Counter(w for w in _WORD_RE.findall(a_side.lower()) if w in _PRONOUN_FORMS)
-    pb = Counter(w for w in _WORD_RE.findall(b_side.lower()) if w in _PRONOUN_FORMS)
-    if not pa or sum(pa.values()) != sum(pb.values()) or pa == pb:
+    words_a = [w for w in _WORD_RE.findall(a_side.lower()) if w in _PRONOUN_PERSON]
+    words_b = [w for w in _WORD_RE.findall(b_side.lower()) if w in _PRONOUN_PERSON]
+    if not words_a or _content_overlap(a_side, b_side) < 0.6:
         return False
-    return _content_overlap(a_side, b_side) >= 0.6
+    pa, pb = Counter(_PRONOUN_PERSON[w] for w in words_a), Counter(_PRONOUN_PERSON[w] for w in words_b)
+    lost, gained = pa - pb, pb - pa
+    # "His eyes met hers" -> "Their eyes met", "My brother and I" -> "We": a plural that merges
+    # the people is not a trade of one person for another.
+    if lost and gained and not set(gained) <= {"3p", "1p"}:
+        return True
+    ra = Counter(_PRONOUN_PERSON[w] for w in words_a if w in _REFLEXIVES)
+    rb = Counter(_PRONOUN_PERSON[w] for w in words_b if w in _REFLEXIVES)
+    # "blamed himself" -> "blamed him" and "poured her a glass" -> "poured herself a glass"
+    return bool(set(ra - rb) & _object_pronouns(b_side)) or bool(set(rb - ra) & _object_pronouns(a_side))
 
 
 def _descriptor_pairs(text: str) -> set[tuple[str, str]]:
@@ -763,7 +819,7 @@ def _descriptor_pairs(text: str) -> set[tuple[str, str]]:
     return out
 
 
-def _quote_attribution(text: str, known: set[str]) -> dict[str, frozenset[str]]:
+def _quote_attribution(text: str, known: set[str]) -> dict[tuple[str, int], frozenset[str]]:
     """Each quoted line -> who it belongs to: the names/pronouns in its own sentence (its tag), or,
     for an untagged line, the nearest actor before it (the beat it follows), else after it."""
     names = {n.lower() for n in _proper_nouns(text, known)}
@@ -774,9 +830,12 @@ def _quote_attribution(text: str, known: set[str]) -> dict[str, frozenset[str]]:
         if lw in names or lw in _SUBJ_PRONOUNS:
             actors.append((m.start(), lw))
     sents = sentence_spans(text)
-    out: dict[str, frozenset[str]] = {}
+    out: dict[tuple[str, int], frozenset[str]] = {}
+    seen: dict[str, int] = {}
     for s, e in dialogue_spans(text):
-        key = " ".join(_WORD_RE.findall(text[s:e].lower()))
+        line = " ".join(_WORD_RE.findall(text[s:e].lower()))
+        seen[line] = seen.get(line, 0) + 1
+        key = (line, seen[line])  # the nth "No." keeps its own speaker
         ss, se = next(((a, b) for a, b, _t in sents if a <= s < b), (s, e))
         own = frozenset(w for pos, w in actors if ss <= pos < se)
         if not own:
@@ -1034,7 +1093,7 @@ def check_delete(original: str, grounding: str = "") -> list[str]:
     """Why deleting this paragraph needs the author's eyes (dialogue, names, numbers)."""
     reasons = []
     known = {n.lower() for n in _proper_nouns(grounding)} if grounding else None
-    if dialogue_spans(original):
+    if _all_speech_spans(original):  # deleting is not rephrasing: unquoted tagged speech counts
         reasons.append("contains dialogue")
     if _proper_nouns(original, known):
         reasons.append("names a person/place")

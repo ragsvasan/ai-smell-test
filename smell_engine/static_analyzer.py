@@ -24,6 +24,7 @@ from typing import Any
 
 from .cliche_detector import detect_chapter_ending_smells, detect_cliches_and_silly
 from .grammar_craft import detect_grammar_and_craft
+from .modern_tells import detect_modern_tells
 from .nlp_utils import (
     dialogue_spans,
     estimate_dialogue_ratio,
@@ -175,7 +176,16 @@ SHAPE_RULE_IDS = {
 SHAPE_RULE_PREFIXES = ("craft_",)
 # Inside quoted/italic speech only mechanical typos count: clichés, hedges, splices and
 # bloat in a character's mouth are characterization, not narrator craft defects.
-DIALOGUE_ALLOWED_RULES = {"grammar_doubled_word", "grammar_article_mismatch"}
+DIALOGUE_ALLOWED_RULES = {"grammar_doubled_word", "grammar_article_mismatch",
+                          # anachronistic clinical register is the tell wherever it is spoken
+                          "fiction_therapy_speak"}
+# A single high-signal shape repeated in one paragraph is a cluster on its own: two negation
+# pivots, or three participial tails, queue the paragraph without two other distinct shapes.
+REPEAT_SHAPE_THRESHOLDS = {
+    # (staccato "It was not X. It was Y." is excluded: held-out books use it as deliberate voice)
+    "fiction_dash_antithesis": 2, "fiction_soft_dash_negation": 2,
+    "nf_dash_antithesis": 2, "nf_soft_dash_negation": 2, "fiction_participial_tail": 3,
+}
 # Closed-class openers are normal English rhythm, especially in first person.
 _CLOSED_CLASS_OPENERS = {
     "i", "he", "she", "they", "we", "you", "it", "the", "a", "an", "his", "her", "my", "their",
@@ -321,13 +331,23 @@ def _detect_anaphora_runs(
     return runs
 
 
+def repeated_shape_signal(findings: list[dict[str, Any]]) -> bool:
+    """One high-signal shape repeated past its threshold (live findings only)."""
+    counts = Counter(f["rule_id"] for f in findings if f.get("tier") == "shape" and not f.get("ruled_voice"))
+    return any(counts[r] >= n for r, n in REPEAT_SHAPE_THRESHOLDS.items())
+
+
 def apply_tiers(findings: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
     """Drop non-mechanical hits inside dialogue, demote shape rules, tag each finding's tier."""
     spans = dialogue_spans(text)
+    # The speech the fidelity gate locks verbatim: a defect inside it is the author's call only.
+    locked = dialogue_spans(text, include_unquoted=False)
     kept: list[dict[str, Any]] = []
     for f in findings:
         if spans and f["rule_id"] not in DIALOGUE_ALLOWED_RULES and inside_spans(f["start"], f["end"], spans):
             continue
+        if locked and inside_spans(f["start"], f["end"], locked):
+            f = {**f, "in_locked_speech": True}
         is_shape_rule = f["rule_id"] in SHAPE_RULE_IDS or f["rule_id"].startswith(SHAPE_RULE_PREFIXES)
         if is_shape_rule and f["severity"] in {"severe", "structural"}:
             f = {**f, "severity": "structural-soft"}
@@ -383,6 +403,14 @@ def analyze_paragraph(
         findings.append(hit)
         if not is_sentence_level:
             occupied.append((start, end))
+
+    # 3b. Modern LLM fiction tells (micro-fraction beats, sensory/abstract zeugma, therapy-speak, gloss)
+    for hit in detect_modern_tells(text, profile_name=profile.name):
+        start, end = hit["start"], hit["end"]
+        if any(s < end and e > start for s, e in occupied):
+            continue
+        findings.append(hit)
+        occupied.append((start, end))
 
     # 4. Kobak et al. 2025 excess-vocabulary corpus
     corpus_hits = 0
@@ -589,6 +617,7 @@ def analyze_paragraph(
     )
     score = min(100, score)
     shape_signals = {f["rule_id"] for f in findings if f["tier"] == "shape"} | {n["code"] for n in structural_notes}
+    repeated_shape = repeated_shape_signal(findings)
 
     return {
         "paragraph_id": para.id,
@@ -624,10 +653,12 @@ def analyze_paragraph(
         "echo_hits": [],
         "priority_score": score,
         # A paragraph enters the LLM queue as a CANDIDATE only for an objective defect or a
-        # cluster of 3+ distinct shape signals; a single shape never does.
+        # cluster of 3+ distinct shape signals, or one high-signal shape repeated (two negation
+        # pivots); a single shape never does.
         "has_defect": (severe_n + structural_n) > 0,
         "shape_signal_count": len(shape_signals),
-        "is_candidate": (severe_n + structural_n) > 0 or len(shape_signals) >= 3,
+        "repeated_shape": repeated_shape,
+        "is_candidate": (severe_n + structural_n) > 0 or len(shape_signals) >= 3 or repeated_shape,
     }
 
 
@@ -1106,7 +1137,8 @@ def analyze_manuscript(
                     | {n["code"] for n in pr["structural_notes"]}
                 )
                 pr["shape_signal_count"] = len(shapes)
-                pr["is_candidate"] = pr["has_defect"] or len(shapes) >= 3
+                pr["repeated_shape"] = repeated_shape_signal(pr["findings"])
+                pr["is_candidate"] = pr["has_defect"] or len(shapes) >= 3 or pr["repeated_shape"]
 
     # Aggregate scene & chapter metrics
     burst_min = float(profile.thresholds.get("burstiness_std_dev_min", 3.8))

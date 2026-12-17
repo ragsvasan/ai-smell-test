@@ -510,8 +510,16 @@ def verify_rewrite(
     before_findings = [f for f in before["findings"] if not is_ruled_voice(f, voice_bible)]
     after_findings = [f for f in after_findings if not is_ruled_voice(f, voice_bible)]
 
+    # A defect inside the ORIGINAL's verbatim-locked speech cannot be fixed by an LLM rewrite (the
+    # quote is locked), so for an LLM it never counts as "left unresolved"; it stays a CANDIDATE
+    # for the author. Only those same defects are excused on the after side: anything new
+    # (a split segment that merely looks like speech, a term added to a quote) still counts, and
+    # the author path (quotes not locked) counts everything.
+    locked_before = {(f["rule_id"], f["match"].lower()) for f in before_findings if f.get("in_locked_speech")}
+
     def _defects(fs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [f for f in fs if f["severity"] in {"severe", "structural"}]
+        return [f for f in fs if f["severity"] in {"severe", "structural"}
+                and not (llm and f.get("in_locked_speech") and (f["rule_id"], f["match"].lower()) in locked_before)]
 
     before_def = _defects(before_findings)
     after_def = _defects(after_findings)
@@ -547,12 +555,17 @@ def verify_rewrite(
     closer_starts = [f.get("start") for f in orig_report.get("findings", [])
                      if f.get("category") == "closer" and isinstance(f.get("start"), int)]
     spans_o = sentence_spans(para.text)
-    closer_cut = bool(
+    closer_targets = bool(
         action == "cut_span" and target_sentences and closer_starts
         and all(0 <= i < len(spans_o) and any(spans_o[i][0] <= s < spans_o[i][1] for s in closer_starts)
                 for i in target_sentences)
     )
-    if llm and action in {"cut_span", "surgical"} and not closer_cut and (
+    # The trim-cap exemption is for cutting a summary tail, not for gutting the paragraph behind one.
+    closer_cut = (closer_targets and para.word_count - len(proposed_clean.split()) <= 25
+                  and len(proposed_clean.split()) >= 0.4 * para.word_count)
+    # Every LLM-origin edit (surgical, cut, free-form, or a non-interactive custom decision) may
+    # trim, not gut: the cap applies whatever action the text arrived under.
+    if llm and not closer_cut and (
             orig_sentences >= 3 or (orig_sentences == 2 and para.word_count > 25)):
         kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
         if kept_ratio < 0.5 or len(changed) * 2 > orig_sentences:
@@ -560,6 +573,13 @@ def verify_rewrite(
                 f"Edit removes or rewrites too much of a {orig_sentences}-sentence paragraph "
                 f"({len(changed)} sentences, {round((1 - kept_ratio) * 100)}% of words); an LLM may trim, "
                 "not gut, a paragraph. Leave larger cuts to the author."
+            )
+    if llm and orig_sentences == 1 and para.word_count >= 20 and not allow_length_change:
+        kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
+        if kept_ratio < 0.4:
+            hard_failures.append(
+                f"Edit cuts {round((1 - kept_ratio) * 100)}% of a one-sentence paragraph; an LLM may trim, "
+                "not gut, it. Leave larger cuts to the author."
             )
     if llm and not allow_length_change and action in {"surgical", "rewrite"} and para.word_count >= 25:
         grow = len(proposed_clean.split()) / max(para.word_count, 1)
@@ -608,13 +628,29 @@ def verify_rewrite(
         allow_new_facts=allow_new_facts,
         strict=llm,
         require_spacy=bool(((voice_bible or {}).get("engine") or {}).get("require_spacy")),
+        # Shapes (negation pivots, dash antitheses) are demoted to structural-soft for queueing, but
+        # rewriting the flagged span is still the sanctioned fix.
+        # Closer hits are excluded: their match can be the whole paragraph, which would switch the
+        # negation/meaning checks off for it (closer cuts have their own path above).
         flagged_phrases=[str(f.get("match", "")) for f in orig_report.get("findings", [])
-                         if f.get("severity") in {"severe", "structural"}],
+                         if f.get("severity") in {"severe", "structural", "structural-soft"}
+                         and f.get("category") != "closer"
+                         and len(str(f.get("match", "")).split()) < max(para.word_count, 1)],
     )
-    if closer_cut:
+    if closer_targets:
         # Cutting a flagged summary/closer sentence may drop the numbers or names it restates; the
-        # author sees the cut struck through with this note and decides.
-        moved = [h for h in fid["hard"] if h.startswith(("Number(s) dropped", "Name(s) dropped"))]
+        # author sees the cut struck through with this note and decides. Summary counts in words
+        # ("two sisters, one house") are restatement; a name or a figure ("Clara", "1942") the
+        # cut erases from the whole scene stays a block.
+        elsewhere = (scene_text.replace(para.text, " ") + " " + proposed_clean).lower()
+
+        def _restated(h: str) -> bool:
+            items = [x.strip() for x in h.split(":", 1)[-1].split(",") if x.strip()]
+            return bool(items) and all(
+                (h.startswith("Number") and x.isalpha())
+                or re.search(rf"\b{re.escape(x.lower())}\b", elsewhere) for x in items)
+
+        moved = [h for h in fid["hard"] if h.startswith(("Number(s) dropped", "Name(s) dropped")) and _restated(h)]
         fid["hard"] = [h for h in fid["hard"] if h not in moved]
         warnings.extend(f"Closer cut — {h}" for h in moved)
     if author:

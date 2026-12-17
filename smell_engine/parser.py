@@ -258,8 +258,10 @@ def resolve_sources(target: Path, source: str | None = None) -> SourcePlan:
     # own drafts/ and compiled copies. Reading them all mixes copies; point at one project.
     nested = sorted(c.name for c in target.iterdir()
                     if c.is_dir() and not c.name.startswith(".") and c.name.lower() not in _SKIP_DIRS
-                    and (c / "drafts").is_dir()
-                    and ((c / "notes").is_dir() or (c / "manuscript").is_dir() or _compiled_copies(c)))
+                    and (((c / "drafts").is_dir()
+                          and ((c / "notes").is_dir() or (c / "manuscript").is_dir() or _compiled_copies(c)))
+                         # a manuscript/-only project with its own compiled copy is a book too
+                         or ((c / "manuscript").is_dir() and _compiled_copies(c))))
     own_source = (target / "drafts").is_dir() or (source == "manuscript" and (target / "manuscript").is_dir())
     if nested and not own_source:
         raise SourceAmbiguityError(
@@ -381,9 +383,12 @@ def _has_headnote_marker(block: str) -> bool:
         para = para.strip()
         if para[:1] in {"*", "_"} and not para.startswith("**"):
             inner = para[1:].split(para[0], 1)[0]
+            rest = para[len(inner) + 2:].lstrip()
             # A whole-paragraph italic note, or a long italic note; never an italic phrase that
-            # opens a line of story ("*Don't look back,* she thought.").
-            if len(inner.split()) >= 6 or para.rstrip(".").endswith(para[0]):
+            # opens a line of story ("*Don't look back at the house,* she thought, and turned."):
+            # story text continues after the closing mark with a tag or a lowercase clause.
+            continues_as_story = bool(rest) and (rest[0] in ",;—–" or rest[0].islower())
+            if (len(inner.split()) >= 6 and not continues_as_story) or para.rstrip(".").endswith(para[0]):
                 return True
     return False
 

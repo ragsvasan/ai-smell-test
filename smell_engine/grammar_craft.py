@@ -41,7 +41,6 @@ _AN_NUMBER_RE = re.compile(r"^(?:8\d*|11|18|11\d{2}|18\d{2})(?:st|nd|rd|th|s)?(?
 # Interjections/onomatopoeia whose spoken form defies spelling ("an mhm", "a hmm").
 _ARTICLE_SKIP = {"mhm", "mm", "mmm", "hmm", "uh", "um", "uh-huh", "mm-hm", "mm-hmm", "ok", "okay"}
 
-_PREPOSITIONS = {"to", "of", "in", "on", "at", "for", "with", "from", "by"}
 # The first preposition is the particle of the verb before it ("been looked at at a party",
 # "walked in in the middle"): a closed list, so "walked to to the coast" is still a typo.
 _PARTICLE_VERBS = {

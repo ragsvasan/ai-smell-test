@@ -131,7 +131,8 @@
       "title": "Trust Subtext — Stop Explaining the Emotion",
       "triggers": [
         "fiction_subtext_overexplain",
-        "subtext_overexplained"
+        "subtext_overexplained",
+        "fiction_thesis_gloss"
       ],
       "rule": "Delete sentences that announce what a silence, glance, or action 'meant' psychologically. Let physical behavior, dialogue timing, and concrete objects carry the subtext.",
       "bad_example": "The silence stretched between them, heavy with an unspoken understanding that something had shifted.",
@@ -145,7 +146,9 @@
       "triggers": [
         "fiction_breath_body_cliche",
         "fiction_purple_imagery",
-        "cliche_stock_emotion"
+        "cliche_stock_emotion",
+        "fiction_micro_fraction_beat",
+        "fiction_sensory_abstract_zeugma"
       ],
       "rule": "Replace default LLM body reactions ('breath caught', 'heart hammered', 'shiver down spine') and stock imagery ('symphony of', 'ghost of a smile') with behavior unique to this character and room.",
       "bad_example": "She let out a breath she didn't know she was holding as a wave of relief washed over her.",
@@ -158,7 +161,8 @@
       "title": "Keep Dialogue Messy & Distinct Across Characters",
       "triggers": [
         "fiction_adverb_dialogue_tag",
-        "voice_homogenization"
+        "voice_homogenization",
+        "fiction_therapy_speak"
       ],
       "rule": "Cut adverbial dialogue tags ('whispered softly', 'replied quietly') and therapist-speak explanations. Give distinct speakers different sentence lengths, evasions, and rhythms.",
       "bad_example": "\"I feel unheard when you prioritize your timeline over mine,\" she whispered softly.",
