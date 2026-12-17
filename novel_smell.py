@@ -37,6 +37,7 @@ from smell_engine.verifier import (
     CompiledTargetError,
     apply_verified_rewrites,
     generate_unified_diff,
+    gate_author_decision,
     import_workbench_decisions,
     record_audits,
     paragraph_anchors,
@@ -537,6 +538,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
         print(json.dumps({"paragraph_id": args.id, "status": "dismissed"}, indent=2))
         return 0
 
+    existing: dict | None = None
     if args.action == "delete":
         proposed = ""
         allow_del = True
@@ -579,16 +581,10 @@ def cmd_decide(args: argparse.Namespace) -> int:
         )
         return 1
 
-    ver = verify_rewrite(
-        para,
-        proposed,
-        profile,
-        scan,
-        voice_bible=state.load_voice_bible(),
-        manuscript=manuscript,
-        allow_delete=allow_del,
-        allow_new_facts=(args.action == "custom" and interactive),
-        author=interactive,
+    ver = gate_author_decision(
+        para, proposed, profile, scan, state=state, manuscript=manuscript,
+        kind=args.action, author_present=interactive,
+        existing=existing if args.action == "accept" else None, allow_delete=allow_del,
     )
     try:
         record_author_approval(

@@ -542,7 +542,18 @@ def verify_rewrite(
                 f"Free-form rewrite removes {round((1 - kept_ratio) * 100)}% of a {orig_sentences}-sentence paragraph; "
                 "submit it as CUT_SPAN (whole sentences) or SURGICAL_REWRITE so the cut is explicit."
             )
-    if llm and action in {"cut_span", "surgical"} and orig_sentences >= 3:
+    # A cut whose every removed sentence carries a flagged closer/summary is the canonical fix
+    # (cut the summary tail, never invent) and is shown struck through: exempt from the trim cap.
+    closer_starts = [f.get("start") for f in orig_report.get("findings", [])
+                     if f.get("category") == "closer" and isinstance(f.get("start"), int)]
+    spans_o = sentence_spans(para.text)
+    closer_cut = bool(
+        action == "cut_span" and target_sentences and closer_starts
+        and all(0 <= i < len(spans_o) and any(spans_o[i][0] <= s < spans_o[i][1] for s in closer_starts)
+                for i in target_sentences)
+    )
+    if llm and action in {"cut_span", "surgical"} and not closer_cut and (
+            orig_sentences >= 3 or (orig_sentences == 2 and para.word_count > 25)):
         kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
         if kept_ratio < 0.5 or len(changed) * 2 > orig_sentences:
             hard_failures.append(
@@ -550,7 +561,14 @@ def verify_rewrite(
                 f"({len(changed)} sentences, {round((1 - kept_ratio) * 100)}% of words); an LLM may trim, "
                 "not gut, a paragraph. Leave larger cuts to the author."
             )
-    if llm:
+    if llm and not allow_length_change and action in {"surgical", "rewrite"} and para.word_count >= 25:
+        grow = len(proposed_clean.split()) / max(para.word_count, 1)
+        if grow > 1.5:
+            hard_failures.append(
+                f"Rewrite pads the paragraph to {round(grow * 100)}% of its length; an LLM line edit may not add "
+                "half again as many words."
+            )
+    if True:  # author or LLM: a decision may never change how the file parses (force is the escape)
         # The edited text must still parse as plain prose paragraphs: no fences, headings, rules,
         # tables, quotes-blocks, comments, or exotic line separators that change how the file parses.
         if any(ch in proposed_clean for ch in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"):
@@ -590,7 +608,15 @@ def verify_rewrite(
         allow_new_facts=allow_new_facts,
         strict=llm,
         require_spacy=bool(((voice_bible or {}).get("engine") or {}).get("require_spacy")),
+        flagged_phrases=[str(f.get("match", "")) for f in orig_report.get("findings", [])
+                         if f.get("severity") in {"severe", "structural"}],
     )
+    if closer_cut:
+        # Cutting a flagged summary/closer sentence may drop the numbers or names it restates; the
+        # author sees the cut struck through with this note and decides.
+        moved = [h for h in fid["hard"] if h.startswith(("Number(s) dropped", "Name(s) dropped"))]
+        fid["hard"] = [h for h in fid["hard"] if h not in moved]
+        warnings.extend(f"Closer cut — {h}" for h in moved)
     if author:
         # The author's own judgment: POV/tense notes become warnings, never blocks.
         warnings.extend(h for h in fid["hard"] if h.startswith(("POV drift", "Tense drift")))
@@ -663,6 +689,58 @@ def verify_rewrite(
             for f in after_findings
         ],
     }
+
+
+def gate_author_decision(
+    para: Paragraph,
+    proposed: str,
+    profile: LoadedProfile,
+    scan_report: dict[str, Any],
+    *,
+    state: ProjectState,
+    manuscript: Manuscript | None,
+    kind: str,
+    author_present: bool,
+    existing: dict[str, Any] | None = None,
+    allow_delete: bool = False,
+) -> dict[str, Any]:
+    """The one gate every author decision (accept / custom / delete) goes through.
+
+    `author_present` is a human at a terminal or the token-holding live workbench: judgment checks
+    become warnings and custom text gets the relaxed fact check. Anything else (agents, scripts,
+    decisions files) gets the full LLM gate. Accepting a stored suggestion re-checks it under the
+    action it was submitted with and never drops the failures it was stored with, so a
+    `needs_revision` suggestion can only be approved with --force by a present author.
+    """
+    action, targets = "rewrite", None
+    if kind == "accept" and existing:
+        action = existing.get("action") or "rewrite"
+        targets = existing.get("target_sentences")
+        if action == "keep_voice":
+            action, targets = "rewrite", None
+    ver = verify_rewrite(
+        para, proposed, profile, scan_report,
+        voice_bible=state.load_voice_bible(),
+        manuscript=manuscript,
+        allow_delete=allow_delete,
+        allow_new_facts=(kind == "custom" and author_present),
+        author=author_present,
+        llm=not author_present,
+        action=action,
+        target_sentences=targets,
+    )
+    hard = list(ver.get("hard_failures", []))
+    if proposed.strip():
+        ext_hard, ext_warn = run_external_verifiers(state.dir, proposed, project_root=_project_dir(state))
+        hard.extend(ext_hard)
+        ver.setdefault("warnings", []).extend(ext_warn)
+    if kind == "accept" and existing:
+        for h in (existing.get("verification") or {}).get("hard_failures", []) or []:
+            if h not in hard:
+                hard.append(f"(failed at submission) {h}")
+    ver["hard_failures"] = hard
+    ver["passed"] = not hard
+    return ver
 
 
 def record_audits(state: ProjectState, payload: dict[str, Any], manuscript: Manuscript | None = None) -> dict[str, Any]:
@@ -1174,18 +1252,13 @@ def import_workbench_decisions(
             rules = []
             source = "user"
 
-        ver = verify_rewrite(
-            para,
-            proposed,
-            profile,
-            scan_report,
-            voice_bible=voice_bible,
-            manuscript=manuscript,
-            allow_delete=allow_del,
-            # A decisions file can be hand-written by anyone (including an agent), so it gets the
-            # full gate: no relaxed fact check and no forced approvals. Use the live workbench or
-            # an interactive `decide` for those.
-            allow_new_facts=False,
+        # A decisions file can be hand-written by anyone (including an agent), so it gets the
+        # full gate: no relaxed fact check and no forced approvals. Use the live workbench or
+        # an interactive `decide` for those.
+        ver = gate_author_decision(
+            para, proposed, profile, scan_report, state=state, manuscript=manuscript,
+            kind={"accepted": "accept"}.get(action, action), author_present=False,
+            existing=rec if action == "accepted" else None, allow_delete=allow_del,
         )
         try:
             record_author_approval(

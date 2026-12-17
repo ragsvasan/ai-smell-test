@@ -154,6 +154,14 @@ SHAPE_RULE_IDS = {
     "kobak_corpus", "silly_tautology_noun",
     # Base style rules whose words/constructions are routinely legitimate in human prose.
     "academic_bloat", "transition_formulae", "hedge_stacking", "binary_symmetry",
+    # Style peeves, not errors: "nodded his head", "completely empty" are ordinary English.
+    "silly_pleonasm",
+    # Lexical proxies for a semantic judgment (does the "knowing" clause add anything?): too
+    # brittle to force an edit; measured on held-out books at well under defect precision.
+    "silly_hollow_knowing",
+    # "X the way he always X" is paid off as often as not, by a clause after a comma or dash
+    # ("went the way he always went, all at once, off the stool"): a semantic call, so a shape.
+    "silly_circular_always",
 }
 # Line-editing craft preferences ("in order to", passive clusters, prep chains) are taste,
 # not errors: always SHAPE.

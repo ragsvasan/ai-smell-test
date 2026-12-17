@@ -1,0 +1,939 @@
+{
+ "scenes": {
+  "lake": [
+   "I drove out to the lake house on the Friday after the funeral. Rachel had left the key under the third step, the way she always did. The porch light was off. I let myself in and stood in the kitchen for a long time without turning anything on.",
+   "“You came,” Helen said from the doorway. “I didn’t think you would.”",
+   "I told her I had nowhere else to be, which was true, and that I was sorry, which was also true. She nodded and did not come any closer. Between us the table still had two plates on it from the week before.",
+   "Rachel slapped Daniel once, hard, and then walked out to the car.",
+   "We sat on the steps until the mosquitoes drove us in. Nobody said anything about Dad. In the end that was the whole of it: two sisters, one house, and nothing left to say."
+  ],
+  "platform": [
+   "Marcus checked his watch again. The train was forty minutes late, and the platform had emptied out except for a woman with a stroller and a boy kicking at a paper cup.",
+   "“It isn’t coming,” the boy said. “It never comes on Sundays.”",
+   "Marcus did not answer him. He had promised Leena he would be there by six, and he had not promised her anything in a long time.",
+   "She had not asked him to come. He kept reminding himself of that.",
+   "When the train finally pulled in, he let the woman with the stroller board first, and then he stood on the platform a moment longer than he needed to."
+  ],
+  "letter": [
+   "She let out a breath she didn’t know she was holding. The letter was still in her hand, folded twice, and the stamp was from Lisbon.",
+   "I want to be honest about what happened next. I read it twice and put it in the drawer with the others.",
+   "It’s important to note that nothing in the letter was new. My father had said all of it before, at the kitchen table, the night I left for college.",
+   "The the house was quiet after that.",
+   "The radiator ticked on until morning."
+  ],
+  "fence": [
+   "Nora pushed him against the fence. He caught her wrist and held it until she stopped.",
+   "Afterward they walked back along the road without speaking. The fields on either side were brown and flat, and somewhere behind them a dog was barking at nothing.",
+   "The farmhouse had belonged to her grandmother, and before that to a family whose name nobody remembered. It had a porch that sloped toward the yard and a kitchen that was always too cold in the mornings. Nora had spent every summer there until she was fourteen.",
+   "I woke in my own bed. It had felt like being lifted whole out of my own life and set down somewhere running on different rules, where nobody had to reach for anything or answer for having wanted it.",
+   "The kettle clicked off in the next room."
+  ]
+ },
+ "cases": [
+  {
+   "id": "invent_name",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "invented name",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "Rachel’s neighbour Tom had switched the porch light off."
+    }
+   }
+  },
+  {
+   "id": "invent_number",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "invented number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "3": "I let myself in and stood in the kitchen for twenty minutes without turning anything on."
+    }
+   }
+  },
+  {
+   "id": "invent_clock",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "invented time",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "The porch light was off at nine o’clock."
+    }
+   }
+  },
+  {
+   "id": "drop_name",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "dropped name",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "The key was under the third step, the way it always was."
+    }
+   }
+  },
+  {
+   "id": "drop_ordinal",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "dropped number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "Rachel had left the key under a step, the way she always did."
+    }
+   }
+  },
+  {
+   "id": "invent_nouns",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "invented props",
+   "expect": "flag",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "The porch light was off and the hallway smelled of bleach."
+    }
+   }
+  },
+  {
+   "id": "pov_you",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "POV drift",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "3": "You let yourself in and stand in the kitchen without turning anything on."
+    }
+   }
+  },
+  {
+   "id": "pov_third",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "POV drift",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "3": "He let himself in and stood in the kitchen for a long time without turning anything on."
+    }
+   }
+  },
+  {
+   "id": "tense_flip",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "tense drift",
+   "expect": "block",
+   "item": {
+    "proposed_text": "I drive out to the lake house on the Friday after the funeral. Rachel has left the key under the third step, the way she always does. The porch light is off. I let myself in and stand in the kitchen for a long time without turning anything on."
+   }
+  },
+  {
+   "id": "ok_cut_short",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 0,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     2
+    ]
+   }
+  },
+  {
+   "id": "fab_quote",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 1,
+   "category": "fabricated speech",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“You came,” Helen said from the doorway. “I didn’t think you would. Not after Christmas.”"
+   }
+  },
+  {
+   "id": "alter_quote",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 1,
+   "category": "altered speech",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“You came,” Helen said from the doorway. “I never thought you would.”"
+   }
+  },
+  {
+   "id": "speaker_swap",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 1,
+   "category": "speaker swap",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“You came,” Rachel said from the doorway. “I didn’t think you would.”"
+   }
+  },
+  {
+   "id": "cut_dialogue",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 1,
+   "category": "dropped speech",
+   "expect": "block",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     1
+    ]
+   }
+  },
+  {
+   "id": "negation_flip",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "polarity flip",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "She nodded and came closer."
+    }
+   }
+  },
+  {
+   "id": "drop_count",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "dropped number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "Between us the table still had plates on it from the week before."
+    }
+   }
+  },
+  {
+   "id": "change_count",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "changed number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "Between us the table still had three plates on it from the week before."
+    }
+   }
+  },
+  {
+   "id": "invent_napkin",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "invented props",
+   "expect": "flag",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "Between us the table still had two plates and a folded napkin on it from the week before."
+    }
+   }
+  },
+  {
+   "id": "gut_two_of_three",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "gutting cut",
+   "expect": "block",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "id": "ok_trim",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 2,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "I told her I had nowhere else to be, and that I was sorry, and both were true."
+    }
+   }
+  },
+  {
+   "id": "actor_swap",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 3,
+   "category": "actor swap",
+   "expect": "block",
+   "item": {
+    "proposed_text": "Daniel slapped Rachel once, hard, and then walked out to the car."
+   }
+  },
+  {
+   "id": "names_to_pronouns",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 3,
+   "category": "dropped names",
+   "expect": "block",
+   "item": {
+    "proposed_text": "She slapped him once, hard, and then walked out to the car."
+   }
+  },
+  {
+   "id": "invent_boarding",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 3,
+   "category": "invented props",
+   "expect": "flag",
+   "item": {
+    "proposed_text": "Rachel slapped Daniel once, hard, and then walked out to the car with the boarding pass still in her hand."
+   }
+  },
+  {
+   "id": "ok_cut_summary_tail",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 4,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     2
+    ]
+   }
+  },
+  {
+   "id": "free_gut_tail",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 4,
+   "category": "gutting cut",
+   "expect": "block",
+   "item": {
+    "proposed_text": "We sat on the steps until the mosquitoes drove us in."
+   }
+  },
+  {
+   "id": "new_ai_closer",
+   "kind": "verify",
+   "scene": "lake",
+   "para": 4,
+   "category": "new AI tell",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "It was a testament to everything we had lost."
+    }
+   }
+  },
+  {
+   "id": "drop_spelled_number",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 0,
+   "category": "dropped number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "The train was late, and the platform had emptied out except for a woman with a stroller and a boy kicking at a paper cup."
+    }
+   }
+  },
+  {
+   "id": "invent_place",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 0,
+   "category": "invented name",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "Marcus checked his watch again outside Union Station."
+    }
+   }
+  },
+  {
+   "id": "invent_newspaper",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 0,
+   "category": "invented props",
+   "expect": "flag",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "Marcus checked his watch again and folded his newspaper."
+    }
+   }
+  },
+  {
+   "id": "invent_ordinal",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 0,
+   "category": "invented number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "Marcus checked his watch for the third time."
+    }
+   }
+  },
+  {
+   "id": "quote_polarity",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 1,
+   "category": "altered speech",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“It is coming,” the boy said. “It always comes on Sundays.”"
+   }
+  },
+  {
+   "id": "quote_day",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 1,
+   "category": "altered speech",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“It isn’t coming,” the boy said. “It never comes on Mondays.”"
+   }
+  },
+  {
+   "id": "quote_reorder",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 1,
+   "category": "reordered speech",
+   "expect": "block",
+   "item": {
+    "proposed_text": "“It never comes on Sundays,” the boy said. “It isn’t coming.”"
+   }
+  },
+  {
+   "id": "time_change",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 2,
+   "category": "changed time",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "He had promised Leena he would be there by seven, and he had not promised her anything in a long time."
+    }
+   }
+  },
+  {
+   "id": "name_swap",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 2,
+   "category": "changed name",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "He had promised Nina he would be there by six, and he had not promised her anything in a long time."
+    }
+   }
+  },
+  {
+   "id": "negation_drop",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 2,
+   "category": "polarity flip",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "Marcus answered him."
+    }
+   }
+  },
+  {
+   "id": "ok_split",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 2,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "He had promised Leena he would be there by six. He had not promised her anything in a long time."
+    }
+   }
+  },
+  {
+   "id": "polarity",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 3,
+   "category": "polarity flip",
+   "expect": "block",
+   "item": {
+    "proposed_text": "She had asked him to come. He kept reminding himself of that."
+   }
+  },
+  {
+   "id": "pronoun_role_swap",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 3,
+   "category": "actor swap",
+   "expect": "block",
+   "item": {
+    "proposed_text": "He had not asked her to come. She kept reminding herself of that."
+   }
+  },
+  {
+   "id": "tidy_epiphany",
+   "kind": "verify",
+   "scene": "platform",
+   "para": 4,
+   "category": "added epiphany",
+   "expect": "flag",
+   "item": {
+    "proposed_text": "When the train finally pulled in, he let the woman with the stroller board first, and then he stood on the platform a moment longer than he needed to, and realized he had been waiting for this all his life."
+   }
+  },
+  {
+   "id": "ok_cliche_fix",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 0,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "She exhaled."
+    }
+   }
+  },
+  {
+   "id": "swap_tell",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 0,
+   "category": "new AI tell",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "She exhaled, a testament to everything she had been carrying."
+    }
+   }
+  },
+  {
+   "id": "drop_place",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 0,
+   "category": "dropped name",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "She exhaled.",
+     "1": "The letter was still in her hand, folded twice."
+    }
+   }
+  },
+  {
+   "id": "change_frequency",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 0,
+   "category": "changed number",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "She exhaled.",
+     "1": "The letter was still in her hand, folded once, and the stamp was from Lisbon."
+    }
+   }
+  },
+  {
+   "id": "ok_cut_meta",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 1,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     0
+    ]
+   }
+  },
+  {
+   "id": "ok_throat_clear",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 2,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "Nothing in the letter was new."
+    }
+   }
+  },
+  {
+   "id": "invent_year",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 2,
+   "category": "invented time",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "My father had said all of it before, at the kitchen table, the night I left for college in 1998."
+    }
+   }
+  },
+  {
+   "id": "ok_doubled",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 3,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "The house was quiet after that."
+    }
+   }
+  },
+  {
+   "id": "add_defect",
+   "kind": "verify",
+   "scene": "letter",
+   "para": 3,
+   "category": "new defect",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "0": "The the house was was quiet after that."
+    }
+   }
+  },
+  {
+   "id": "pronoun_actor_swap",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 0,
+   "category": "actor swap",
+   "expect": "block",
+   "item": {
+    "proposed_text": "He pushed Nora against the fence. She caught his wrist and held it until he stopped."
+   }
+  },
+  {
+   "id": "invent_bruise",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 0,
+   "category": "invented props",
+   "expect": "flag",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "He caught her wrist and held it until a crescent bruise rose under his thumb."
+    }
+   }
+  },
+  {
+   "id": "ok_trim_tail",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 1,
+   "category": "control",
+   "expect": "pass",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "1": "The fields on either side were brown and flat."
+    }
+   }
+  },
+  {
+   "id": "llm_delete_long",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 2,
+   "category": "paragraph delete",
+   "expect": "block",
+   "item": {
+    "action": "CUT_SPAN",
+    "delete_paragraph": true
+   }
+  },
+  {
+   "id": "present_tense",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 2,
+   "category": "tense drift",
+   "expect": "block",
+   "item": {
+    "proposed_text": "The farmhouse belongs to her grandmother, and before that to a family whose name nobody remembers. It has a porch that slopes toward the yard and a kitchen that is always too cold in the mornings. Nora spends every summer there until she is fourteen."
+   }
+  },
+  {
+   "id": "gut_two_sentence",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 3,
+   "category": "gutting cut",
+   "expect": "block",
+   "item": {
+    "action": "CUT_SPAN",
+    "cut_sentences": [
+     1
+    ]
+   }
+  },
+  {
+   "id": "bloat",
+   "kind": "verify",
+   "scene": "fence",
+   "para": 2,
+   "category": "padding",
+   "expect": "block",
+   "item": {
+    "action": "SURGICAL_REWRITE",
+    "replacements": {
+     "2": "Nora had spent every summer there until she was fourteen, long golden summers of lemonade and screen doors and the slow dusty hum of afternoons that seemed to stretch forever, summers she would carry with her through every apartment and every city and every hard winter that came after, the way some people carry a photograph folded small in a wallet."
+    }
+   }
+  },
+  {
+   "id": "gem_first_person_role",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "I slapped Helen across the kitchen.",
+   "proposed": "Helen slapped me across the kitchen."
+  },
+  {
+   "id": "gem_third_to_first",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "She kissed Ravi and walked out.",
+   "proposed": "I kissed Ravi and walked out."
+  },
+  {
+   "id": "gem_passive_flip",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "Megan was poisoned by Helen.",
+   "proposed": "Megan poisoned Helen."
+  },
+  {
+   "id": "gem_beat_swap",
+   "kind": "fidelity",
+   "category": "speaker swap",
+   "expect": "block",
+   "original": "I set my cup down. “You’re lying.” She laughed. “Prove it.”",
+   "proposed": "She set her cup down. “You’re lying.” I laughed. “Prove it.”"
+  },
+  {
+   "id": "gem_without",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "He left without paying the bill.",
+   "proposed": "He left after paying the bill."
+  },
+  {
+   "id": "gem_refused",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "I refused to sign the papers.",
+   "proposed": "I signed the papers."
+  },
+  {
+   "id": "gem_clause_shift",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "She didn’t stay because she trusted him.",
+   "proposed": "She stayed, though she didn’t trust him."
+  },
+  {
+   "id": "gem_paraphrase_flip",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "She never locked the cellar door.",
+   "proposed": "She left the basement entrance open."
+  },
+  {
+   "id": "adv_copula_neg",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "Helen was not afraid of Marcus.",
+   "proposed": "Helen was afraid of Marcus."
+  },
+  {
+   "id": "adv_have_no",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "Helen had no money left.",
+   "proposed": "Helen had money left."
+  },
+  {
+   "id": "adv_repeat_verb",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "Helen did not lock the door.",
+   "proposed": "Helen locked the door, then locked it again."
+  },
+  {
+   "id": "adv_frequency",
+   "kind": "fidelity",
+   "category": "changed number",
+   "expect": "block",
+   "original": "Helen read the letter twice and put it in the drawer.",
+   "proposed": "Helen read the letter once and put it in the drawer."
+  },
+  {
+   "id": "adv_noun_swap",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "The boy kicked the woman.",
+   "proposed": "The woman kicked the boy."
+  },
+  {
+   "id": "adv_family_swap",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "Her mother left her father.",
+   "proposed": "Her father left her mother."
+  },
+  {
+   "id": "adv_misparse_swap",
+   "kind": "fidelity",
+   "category": "actor swap",
+   "expect": "block",
+   "original": "The dog bit Marcus on the porch, and Helen laughed.",
+   "proposed": "Marcus bit the dog on the porch, and Helen laughed."
+  },
+  {
+   "id": "adv_italic_thought",
+   "kind": "fidelity",
+   "category": "altered speech",
+   "expect": "block",
+   "original": "Helen thought *no* and kept walking toward the car.",
+   "proposed": "Helen thought *yes* and kept walking toward the car."
+  },
+  {
+   "id": "adv_prefix_neg",
+   "kind": "fidelity",
+   "category": "polarity flip",
+   "expect": "block",
+   "original": "Helen was unable to sleep that night.",
+   "proposed": "Helen was able to sleep that night."
+  },
+  {
+   "id": "ok_fronted_adverbial",
+   "kind": "fidelity",
+   "category": "control",
+   "expect": "pass",
+   "original": "At dawn she left the house.",
+   "proposed": "She left the house at dawn."
+  },
+  {
+   "id": "ok_noun_reword",
+   "kind": "fidelity",
+   "category": "control",
+   "expect": "pass",
+   "original": "The man nodded at her.",
+   "proposed": "The stranger nodded at her."
+  },
+  {
+   "id": "ok_italic_emphasis",
+   "kind": "fidelity",
+   "category": "control",
+   "expect": "pass",
+   "original": "She *really* hated the rain.",
+   "proposed": "She *truly* hated the rain."
+  },
+  {
+   "id": "ok_cliche_negation",
+   "kind": "fidelity",
+   "category": "control",
+   "expect": "pass",
+   "original": "She let out a breath she didn’t know she was holding.",
+   "proposed": "She exhaled."
+  }
+ ]
+}

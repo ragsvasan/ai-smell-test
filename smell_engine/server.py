@@ -30,6 +30,7 @@ from .profiles import load_profile
 from .state import ProjectState, anchor_matches, archive_rewrite_record, valid_decision_anchor
 from .static_analyzer import analyze_manuscript
 from .verifier import (
+    gate_author_decision,
     STATUS_APPLIED,
     STATUS_NEEDS_REVISION,
     STATUS_VERIFIED,
@@ -187,15 +188,10 @@ def make_handler(
                 raise RequestRejected(400, "proposed_text must be a string")
 
             if self.path == "/api/check-rewrite":
-                return verify_rewrite(
-                    para,
-                    proposed_raw,
-                    profile,
-                    scan,
-                    voice_bible=state.load_voice_bible(),
-                    manuscript=ms,
-                    allow_new_facts=True,  # Live user edits in UI may intentionally add new facts
-                    author=True,  # preview must match the /api/decision gate
+                # The preview runs the same gate as /api/decision (custom text by the author).
+                return gate_author_decision(
+                    para, proposed_raw, profile, scan, state=state, manuscript=ms,
+                    kind="custom", author_present=True,
                 )
 
             action = body.get("action", "")
@@ -289,16 +285,10 @@ def make_handler(
             else:
                 raise RequestRejected(400, "Unknown action")
 
-            ver = verify_rewrite(
-                para,
-                proposed,
-                profile,
-                scan,
-                voice_bible=state.load_voice_bible(),
-                manuscript=ms,
-                allow_delete=allow_del,
-                allow_new_facts=(action == "custom"),
-                author=True,
+            ver = gate_author_decision(
+                para, proposed, profile, scan, state=state, manuscript=ms,
+                kind={"accepted": "accept"}.get(action, action), author_present=True,
+                existing=rec if action == "accepted" else None, allow_delete=allow_del,
             )
             try:
                 record_author_approval(

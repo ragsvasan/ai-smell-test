@@ -29,7 +29,9 @@ DOUBLED_WORD_RE = re.compile(
 # Common phonetic exceptions for a/an checking
 SILENT_H_RE = re.compile(r"^(?:hour|honest|honor|honour|heir|heiress|herb|homage)", re.IGNORECASE)
 CONSONANT_U_RE = re.compile(
-    r"^(?:uni[a-z]|use[a-z]*|usab|usag|user|usur|util|utop|ukulele|uranium|eu[a-z]|one(?:\b|-)|once\b|ouija)",
+    # "uni-" sounds "yoo" (unit, union, unique) except the negative prefix un- + i-word
+    # (uninterrupted, unimportant, unidentified, uninvited): those take "an".
+    r"^(?:uni(?![nmdrg])[a-z]|use[a-z]*|usab|usag|user|usur|util|utop|ukulele|uranium|eu[a-z]|one(?:\b|-)|once\b|ouija)",
     re.IGNORECASE,
 )
 VOWEL_SOUND_ACRONYM_RE = re.compile(r"^(?:[AEFHILMNORSX][A-Z0-9]{1,5})$")
@@ -38,6 +40,22 @@ ARTICLE_RE = re.compile(r"\b(a|an)\s+([A-Za-z0-9][A-Za-z0-9'’-]{0,})\b")
 _AN_NUMBER_RE = re.compile(r"^(?:8\d*|11|18|11\d{2}|18\d{2})(?:st|nd|rd|th|s)?(?:$|[^0-9A-Za-z])")
 # Interjections/onomatopoeia whose spoken form defies spelling ("an mhm", "a hmm").
 _ARTICLE_SKIP = {"mhm", "mm", "mmm", "hmm", "uh", "um", "uh-huh", "mm-hm", "mm-hmm", "ok", "okay"}
+
+_PREPOSITIONS = {"to", "of", "in", "on", "at", "for", "with", "from", "by"}
+# The first preposition is the particle of the verb before it ("been looked at at a party",
+# "walked in in the middle"): a closed list, so "walked to to the coast" is still a typo.
+_PARTICLE_VERBS = {
+    "at": r"look|laugh|stare|glance|shout|point|aim|smil|grin|yell|wink|gaz|snapp?|lash",
+    "in": r"walk|com|came|get|got|step|mov|go|went|break|broke|log|check|run|ran|pull|call|drop|fill|"
+          r"plug|giv|gave|cav|sink|sank|settl|tuck|turn|let|mov|chim|lock|wad",
+    "on": r"turn|put|switch|get|got|carr|mov|hold|held|log|catch|caught|tak|took|sign|pass|pick|hang|hung|"
+          r"cheat|walk|hold|keep|kept|carry|went|go",
+    "by": r"stand|stood|com|came|drop|stopp?|pass|swing|swung",
+}
+_STRANDED_PREP_BEFORE_RE = {
+    prep: re.compile(rf"\b(?:{stems})[a-z]{{0,4}}\s+{prep}\s*$", re.IGNORECASE)
+    for prep, stems in _PARTICLE_VERBS.items()
+}
 
 COMMA_SPLICE_RE = re.compile(
     r",\s+(however|therefore|moreover|furthermore|consequently|nevertheless|nonetheless|otherwise),(?=\s+[a-z])",
@@ -51,7 +69,8 @@ EGGCORN_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "grammar_eggcorn_of",
         re.compile(
             r"\b(could|should|would|might|must)\s+of\b"
-            r"(?!\s+(?:anyone|anybody|someone|somebody|everyone|everybody|no\s+one|him|her|them|me|us|you|it|whom|which|a\b|an\b|the\b|my\b|his\b|their\b|our\b|your\b))",
+            r"(?!\s+(?:anyone|anybody|someone|somebody|everyone|everybody|no\s+one|him|her|them|me|us|you|it|whom|which|a\b|an\b|the\b|my\b|his\b|their\b|our\b|your\b"
+        r"|course\b|necessity\b|itself\b|himself\b|herself\b|themselves\b|late\b|old\b|right\b))",
             re.IGNORECASE,
         ),
         "Usage error: use 'have' (e.g. 'could have' / 'could've'), not 'of'.",
@@ -60,8 +79,6 @@ EGGCORN_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         r"\b("
         r"for\s+all\s+intensive\s+purposes|"
         r"peak(?:ed|s|ing)?\s+(?:my|his|her|their|our)\s+interest|"
-        r"chomping\s+at\s+the\s+bit|"
-        r"tow(?:ed|s|ing)?\s+the\s+line|"
         r"irregardless|"
         r"baited\s+breath|"
         r"free\s+reign|"
@@ -73,6 +90,25 @@ EGGCORN_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         re.IGNORECASE,
     ), "Usage / eggcorn error (e.g. 'intents and purposes', 'piqued', 'toe the line', 'bated breath', 'free rein', 'a lot', 'reckless', 'supposed to')."),
 ]
+
+
+def _is_true_splice(text: str, start: int, end: int) -> bool:
+    """A splice joins two independent clauses: a finite verb with its own subject on BOTH sides
+    of ", however,". Without the parser, require a clause-sized stretch before the comma."""
+    seg_start = max(text.rfind(c, 0, start) for c in ".;:!?") + 1
+    before, after = text[seg_start:start], text[end:]
+    stop = min([i for i in (after.find(c) for c in ".;:!?") if i >= 0] or [len(after)])
+    after = after[:stop]
+    try:
+        from .fidelity import _nlp
+        nlp = _nlp()
+    except Exception:  # noqa: BLE001 - parser optional; fall back below
+        nlp = None
+    if nlp is None:
+        return len(before.split()) >= 4
+    def clause(s: str) -> bool:
+        return any(t.dep_ in {"nsubj", "nsubjpass"} and t.head.pos_ in {"VERB", "AUX"} for t in nlp(s))
+    return clause(before) and clause(after)
 
 # ---------------------------------------------------------------------------
 # Line-Editing Prose-Craft Patterns (Strunk / Dreyer / Garner)
@@ -256,6 +292,10 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
             continue  # "told her her hair was..." — object pronoun + possessive, grammatical
         if word in {"that", "is"} and m.start() > 0:
             continue  # "said that that was..." / "what it is is..." — grammatical doubles
+        if word in {"not", "no", "so"}:
+            continue  # "not not watching", "no, no", "so-so": deliberate, not typos
+        if word in _STRANDED_PREP_BEFORE_RE and _STRANDED_PREP_BEFORE_RE[word].search(text[:m.start() + len(word)]):
+            continue  # "looked at at one", "walked in in the rain": a verb's particle, then a new phrase
         add_hit(
             "grammar_doubled_word",
             "Doubled Word",
@@ -267,9 +307,13 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
         )
 
     for start, end, match, msg in _check_article_mismatch(text):
+        if re.match(r"an\s+(?:historic|historical|hotel|habitual|heroic|hysterical|hypothesis)\b", match, re.IGNORECASE):
+            continue  # elevated/British "an historic": a register choice, not an error
         add_hit("grammar_article_mismatch", "Article Mismatch (a/an)", "severe", start, end, match, msg)
 
     for m in COMMA_SPLICE_RE.finditer(text):
+        if not _is_true_splice(text, m.start(), m.end()):
+            continue  # "The clerk, however, did not look up": a parenthetical inside one clause
         add_hit(
             "grammar_comma_splice",
             "Conjunctive Comma Splice",

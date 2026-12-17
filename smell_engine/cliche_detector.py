@@ -259,6 +259,8 @@ def detect_cliches_and_silly(
     for m in CIRCULAR_ALWAYS_RE.finditer(text):
         w1, w2 = m.group(1), m.group(2)
         l1, l2 = lemma(w1), lemma(w2)
+        if text[m.end():m.end() + 2].lstrip()[:1].isalpha():
+            continue  # paid off: "the way he always looks crossing a room", "worked in Chicago"
         if l1 and l1 == l2 and l1 not in {"be", "have", "do"}:
             add_hit(
                 "silly_circular_always",

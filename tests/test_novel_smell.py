@@ -541,7 +541,7 @@ class TestNovelSmellEngine(unittest.TestCase):
                             "original_hash": p0.content_hash,
                             "anchor": _anchor(ms, p0.id),
                             "action": "custom",
-                            "proposed_text": "She exhaled and gripped the cold rail. Nobody moved.",
+                            "proposed_text": "She exhaled. The silence stretched between them, heavy with an unspoken understanding. It wasn't fear—it was relief. Her heart hammered against her ribs, her eyes narrowing, her fingers trembling as the palpable tension lingered in the dim light of the hallway.",
                         },
                         {
                             "paragraph_id": p1.id,
@@ -609,10 +609,10 @@ class TestNovelSmellEngine(unittest.TestCase):
             ro_data = json.loads(proc_ro.stdout)
             pid = ro_data["item"]["id"]
 
-            proc_dc = subprocess.run(
+            from tests_author_cli import author_cli  # the author at a terminal: full rewrite allowed
+
+            proc_dc = author_cli(*(
                 [
-                    sys.executable,
-                    str(REPO_ROOT / "novel_smell.py"),
                     "decide",
                     str(book),
                     "--id",
@@ -622,11 +622,8 @@ class TestNovelSmellEngine(unittest.TestCase):
                     "--text",
                     "Distributed systems fail in small, ordinary ways long before they hit headlines. Teams keep them running with clear ownership and simple tools.",
                     "--apply",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+                ]
+            ))
             self.assertEqual(proc_dc.returncode, 0, proc_dc.stderr)
             dc_data = json.loads(proc_dc.stdout)
             self.assertEqual(dc_data["applied"]["paragraphs_applied"], 1)

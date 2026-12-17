@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from collections import Counter
@@ -25,6 +26,7 @@ STATUS_APPLIED_STR = "applied"
 STATUS_ORPHANED_STR = "orphaned"
 # Unreviewed suggestions may fall back to following unique text by hash when no position
 # history is available; author decisions never do.
+logger = logging.getLogger(__name__)
 HASH_MOVABLE_STATUSES = {"verified", "needs_revision"}
 SEQ_HISTORY_LIMIT = 40
 
@@ -119,7 +121,10 @@ def anchor_matches(record: dict[str, Any] | None, current: dict[str, Any] | None
     return stored.get("seq") == current.get("seq") and stored.get("ord") == current.get("ord")
 
 
-def align_positions(old: list[str], new: list[str]) -> dict[int, int]:
+SHORT_PARAGRAPH_WORDS = 12
+
+
+def align_positions(old: list[str], new: list[str], weak: set[str] | frozenset[str] = frozenset()) -> dict[int, int]:
     """Map old paragraph indices to new ones through unchanged runs (difflib alignment).
 
     Unique text maps wherever the alignment carries it. Repeated text ("Yeah.", "No.") maps only
@@ -128,6 +133,10 @@ def align_positions(old: list[str], new: list[str]) -> dict[int, int]:
     identical line added next door", and a fuzz of 20k random edit scripts against hidden
     paragraph identities showed every looser rule re-binds to the wrong copy. Unmapped records
     are orphaned and reported instead.
+
+    `weak` hashes (short paragraphs such as "I nodded.") are unique only by chance: they map only
+    when at least one side is pinned by an unchanged unique neighbour (or the file edge), so an
+    approval never follows a short line into an unrelated scene after its neighbours changed.
     """
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     old_counts, new_counts = Counter(old), Counter(new)
@@ -152,6 +161,13 @@ def align_positions(old: list[str], new: list[str]) -> dict[int, int]:
                 oi < len(old) - 1 and nj < len(new) - 1 and unique_pin(oi + 1, nj + 1)
             )
             if not (prev_ok and next_ok):
+                continue
+        elif h in weak:
+            prev_ok = (oi == 0 and nj == 0) or (oi > 0 and nj > 0 and unique_pin(oi - 1, nj - 1))
+            next_ok = (oi == len(old) - 1 and nj == len(new) - 1) or (
+                oi < len(old) - 1 and nj < len(new) - 1 and unique_pin(oi + 1, nj + 1)
+            )
+            if not (prev_ok or next_ok):
                 continue
         out[oi] = nj
     return out
@@ -208,11 +224,42 @@ def _apply_ruled_voice(report: dict[str, Any], rulings: list[Any]) -> None:
 
 
 def _refresh_ruled_aggregates(report: dict[str, Any]) -> None:
+    """Re-derive every count a ruling can change: severe, structural, and lexical density."""
     paras = report.get("paragraphs", {})
+
+    def tally(pids: Any) -> tuple[int, int]:
+        ms = [paras.get(pid, {}).get("metrics", {}) for pid in pids]
+        return sum(m.get("severe", 0) for m in ms), sum(m.get("structural", 0) for m in ms)
+
     for sc in report.get("scenes", []):
-        sc["severe"] = sum(paras.get(pid, {}).get("metrics", {}).get("severe", 0) for pid in sc.get("paragraph_ids", []))
-    if "summary" in report:
-        report["summary"]["severe"] = sum(p.get("metrics", {}).get("severe", 0) for p in paras.values())
+        sev, struct = tally(sc.get("paragraph_ids", []))
+        sc["severe"], sc["structural"] = sev, struct
+        sc["lexical_density"] = round((sev + struct) / max(sc.get("word_count", 0) or 1, 1) * 1000, 1)
+    try:
+        from .profiles import load_profile
+        from .static_analyzer import _density_label
+
+        prof = load_profile(report.get("profile", "fiction"))
+    except Exception:  # noqa: BLE001 - an unknown profile leaves labels; counts are still re-derived
+        logger.debug("density label not refreshed", exc_info=True)
+        prof, _density_label = None, None  # type: ignore[assignment]
+    by_chapter: dict[str, list[str]] = {}
+    for sc in report.get("scenes", []):
+        by_chapter.setdefault(sc.get("chapter_id", ""), []).extend(sc.get("paragraph_ids", []))
+    for ch in report.get("chapters", []):
+        sev, struct = tally(by_chapter.get(ch.get("chapter_id", ""), []))
+        ch["severe"], ch["structural"] = sev, struct
+        ch["lexical_density"] = round((sev + struct) / max(ch.get("word_count", 0) or 1, 1) * 1000, 1)
+        if prof is not None:
+            ch["density_label"] = _density_label(ch["lexical_density"], prof)
+    summary = report.get("summary")
+    if isinstance(summary, dict):
+        sev, struct = tally(paras.keys())
+        summary["severe"], summary["structural"] = sev, struct
+        words = sum(int(p.get("word_count", 0) or 0) for p in paras.values())
+        summary["lexical_density"] = round((sev + struct) / max(words, 1) * 1000, 1)
+        if prof is not None:
+            summary["density_label"] = _density_label(summary["lexical_density"], prof)
 
 
 def _norm_ws(s: str) -> str:
@@ -356,6 +403,8 @@ class ProjectState:
         old_files = _rows_by_file(old_rows)
         new_anchor = anchors_from_rows(new_rows)
         align_cache: dict[tuple[str, str], dict[int, int]] = {}
+        weak = frozenset(p["content_hash"] for p in paragraphs.values()
+                         if int(p.get("word_count", SHORT_PARAGRAPH_WORDS) or 0) < SHORT_PARAGRAPH_WORDS)
 
         def resolve(fpath: str, seq: str, ordinal: int) -> str | None:
             nf = new_files.get(fpath)
@@ -369,7 +418,7 @@ class ProjectState:
                 return None
             key = (fpath, seq)
             if key not in align_cache:
-                align_cache[key] = align_positions(old, hashes)
+                align_cache[key] = align_positions(old, hashes, weak)
             j = align_cache[key].get(ordinal)
             return pids[j] if j is not None else None
 
@@ -384,7 +433,7 @@ class ProjectState:
 
         def unique_in_new(fpath: str, chash: str) -> str | None:
             nf = new_files.get(fpath)
-            if not nf or not chash or nf[1].count(chash) != 1:
+            if not nf or not chash or nf[1].count(chash) != 1 or chash in weak:
                 return None
             return nf[0][nf[1].index(chash)]
 
@@ -634,7 +683,11 @@ class ProjectState:
         verdicts belong with the book, not in the tool's state. Also carries engine settings."""
         vb = read_json(self.voice_bible_path)
         book = read_json(self.book_rulings_path, default=None) if self.book_rulings_path else None
-        cfg = read_json(self.dir / "config.json", default={}) or {}
+        try:
+            cfg = read_json(self.dir / "config.json", default={}) or {}
+        except (OSError, ValueError):
+            # Unreadable config: verifiers fail closed in hooks; here, require the strict backend.
+            cfg = {"require_spacy": True}
         book_rules = [r for r in (book or {}).get("rulings", []) if isinstance(r, dict)] if isinstance(book, dict) else []
         if vb is None and not book_rules and not cfg.get("require_spacy"):
             return None

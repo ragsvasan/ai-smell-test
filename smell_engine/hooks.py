@@ -30,8 +30,10 @@ def load_config(state_dir: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"_error": f"{path} is not valid JSON; hooks disabled"}
-    return data if isinstance(data, dict) else {}
+        return {"_error": f"{path} is not valid JSON"}
+    if not isinstance(data, dict):
+        return {"_error": f"{path} must be a JSON object"}
+    return data
 
 
 def _valid_cmd(cmd: Any) -> bool:
@@ -54,9 +56,10 @@ def run_external_verifiers(state_dir: Path, text: str, project_root: Path | None
     hard: list[str] = []
     warns: list[str] = []
     if cfg.get("_error"):
-        warns.append(cfg["_error"])
+        # A config that cannot be read may have been meant to block: fail closed.
+        hard.append(f"{cfg['_error']}: external verifiers DID NOT RUN. Fix the JSON.")
         return hard, warns
-    verifiers = cfg.get("external_verifiers") or []
+    verifiers = cfg.get("external_verifiers", [])
     if not text.strip():
         return hard, warns
     if not isinstance(verifiers, list):
@@ -106,6 +109,8 @@ def run_external_verifiers(state_dir: Path, text: str, project_root: Path | None
 def run_post_apply_hook(state_dir: Path, project_dir: Path | None = None) -> dict[str, Any] | None:
     """Run the configured post-apply command (e.g. rebuild the compiled manuscript)."""
     cfg = load_config(state_dir)
+    if cfg.get("_error"):
+        return {"ran": False, "error": cfg["_error"]}  # a rebuild that may be configured did not run
     hook = cfg.get("post_apply_hook")
     if not isinstance(hook, dict) or not _valid_cmd(hook.get("cmd")):
         return None

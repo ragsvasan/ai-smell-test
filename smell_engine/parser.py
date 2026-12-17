@@ -254,6 +254,19 @@ def resolve_sources(target: Path, source: str | None = None) -> SourcePlan:
     if not target.is_dir():
         raise FileNotFoundError(f"Manuscript path not found: {target}")
 
+    # A folder of projects (a story collection, a workspace): each child is its own book with its
+    # own drafts/ and compiled copies. Reading them all mixes copies; point at one project.
+    nested = sorted(c.name for c in target.iterdir()
+                    if c.is_dir() and not c.name.startswith(".") and c.name.lower() not in _SKIP_DIRS
+                    and (c / "drafts").is_dir()
+                    and ((c / "notes").is_dir() or (c / "manuscript").is_dir() or _compiled_copies(c)))
+    own_source = (target / "drafts").is_dir() or (source == "manuscript" and (target / "manuscript").is_dir())
+    if nested and not own_source:
+        raise SourceAmbiguityError(
+            f"{target} holds {len(nested)} separate projects ({', '.join(nested[:6])}"
+            f"{', ...' if len(nested) > 6 else ''}), each with its own copies. Point the tool at one of them."
+        )
+
     choice = source or _saved_source(target) or "auto"
     if choice not in SOURCE_CHOICES:
         raise ValueError(f"Unknown source '{choice}'. Choose one of: {', '.join(SOURCE_CHOICES)}")
@@ -347,7 +360,46 @@ _ITALIC_LINE_RE = re.compile(r"^(?:\*{1,3}(?![\s*])|_{1,3}(?![\s_]))")
 _PROSE_START_RE = re.compile(r"^(?:[A-Za-z0-9]|[\"“‘'])")
 _ENDS_TALLY_RE = re.compile(r"^\*Ends\.[^\n]*\*$")
 # Lines that are never author prose: markdown tables, footnote definitions, blockquotes.
-NON_PROSE_LINE_RE = re.compile(r"^(?:\|.*\|\s*$|\[\^[^\]]+\]:|>)")
+# Tables, footnote definitions, blockquotes, and list items (never `* * *` scene breaks).
+NON_PROSE_LINE_RE = re.compile(r"^(?:\|.*\|\s*$|\[\^[^\]]+\]:|>|[-+*]\s+(?![-*_\s]*$)\S|\d{1,3}[.)]\s+\S)")
+
+
+# A line that OPENS with a bold label or an emoji flag, or a short "Label:" line (two words at
+# most: "POV:", "Craft note:"). Inline bold or a colon inside a sentence of story is not a marker.
+_HEADNOTE_MARK_RE = re.compile(
+    r"^\s*(?:[⛔⭐⚠✅❌️\s]*\*\*[^*\n]+\*\*|[⛔⭐⚠✅❌])|^\s*[A-Z][\w'’-]*(?:\s[\w'’-]+)?:\s", re.M)
+
+
+def _has_headnote_marker(block: str) -> bool:
+    """Craft notes carry a marker: a bold label, an emoji flag, a `Label:` line, or an italic
+    note of six or more words. Story text (even italic thought) carries none of these.
+    Validated against every draft in a 367-scene workspace: only a headless draft lacks one."""
+    body = "\n".join(line for line in block.splitlines() if not MD_HEADING_RE.match(line.strip()))
+    if _HEADNOTE_MARK_RE.search(body):
+        return True
+    for para in re.split(r"\n\s*\n", body):
+        para = para.strip()
+        if para[:1] in {"*", "_"} and not para.startswith("**"):
+            inner = para[1:].split(para[0], 1)[0]
+            # A whole-paragraph italic note, or a long italic note; never an italic phrase that
+            # opens a line of story ("*Don't look back,* she thought.").
+            if len(inner.split()) >= 6 or para.rstrip(".").endswith(para[0]):
+                return True
+    return False
+
+
+def _story_like_above_rule(text: str) -> bool:
+    """A 12+ word paragraph above the rule that starts like story prose and carries no marker."""
+    m = re.search(r"(?m)^---[ \t]*$", text)
+    if not m:
+        return False
+    for para in re.split(r"\n\s*\n", text[:m.start()]):
+        para = para.strip()
+        if (para and not MD_HEADING_RE.match(para) and _PROSE_START_RE.match(para)
+                and len(para.split()) >= 12 and not _has_headnote_marker(para)
+                and not re.search(r"[*_#`\[]|^\d+[.)]\s", para)):  # notes quote, list and emphasise
+            return True
+    return False
 
 
 def split_headnote(text: str, always: bool = False) -> tuple[int, int, str, list[str]] | None:
@@ -368,10 +420,11 @@ def split_headnote(text: str, always: bool = False) -> tuple[int, int, str, list
     for idx, line in enumerate(lines):
         stripped = line.strip()
         if _HEADNOTE_RULE_RE.match(stripped):
-            first_note = next((f for f in para_first if not MD_HEADING_RE.match(f)), None)
-            if always and first_note is not None and _PROSE_START_RE.match(first_note):
-                # A paragraph above the rule starts like story prose (letter, digit, quote):
-                # this draft has no headnote and uses `---` as a scene break. Keep its prose.
+            if always and not _has_headnote_marker(text[:offset]):
+                # Nothing above the rule looks like a craft note (no bold label, ⛔/⭐ marker,
+                # "Label:" line or long italic note): this draft has no headnote and uses `---`
+                # as a scene break, or opens with prose/italic thought. Keep it as story text;
+                # the caller warns, since a build that strips above the rule would drop it.
                 return None
             if always:
                 # Project convention (drafts/ built by a manuscript tool): everything above the
@@ -588,10 +641,20 @@ def parse_manuscript(target: str | Path, source: str | None = None) -> Manuscrip
         in_project_drafts = (
             file_path.parent.name == "drafts" and (file_path.parent.parent / "notes").is_dir()
         )
-        return _extract_blocks(
-            file_path.read_text(encoding="utf-8", errors="replace"),
-            headnote_always=(plan.mode == "drafts" or in_project_drafts),
-        )
+        always = plan.mode == "drafts" or in_project_drafts
+        text = file_path.read_text(encoding="utf-8", errors="replace")
+        if always and re.search(r"(?m)^---[ \t]*$", text):
+            if split_headnote(text, always=True) is None:
+                plan.warnings.append(
+                    f"{file_path.name}: prose sits above the first '---' rule. It is scanned as story text, "
+                    "but a manuscript build that strips everything above that rule (as a headnote) will drop it."
+                )
+            elif _story_like_above_rule(text):
+                plan.warnings.append(
+                    f"{file_path.name}: a long plain paragraph above the first '---' was read as headnote "
+                    "(as the build reads it). If it is story text, it is missing from the book."
+                )
+        return _extract_blocks(text, headnote_always=always)
 
     if plan.groups:
         # Manifest mode: chapters come from the reading order, each file is a scene.

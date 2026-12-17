@@ -196,7 +196,7 @@ class TriageContractTests(unittest.TestCase):
         (ProjectState(self.book).dir / "config.json").write_text(json.dumps({"post_apply_hook": {
             "cmd": [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('ok')"]}}), encoding="utf-8")
         self.assertEqual(_cli("decide", str(self.book), "--id", P3, "--action", "custom", "--text",
-                              "I sat there a while longer. I thought about what I would say.").returncode, 0)
+                              "I sat there a while longer. The streetlight above the car flickered. I thought about what I would say if she came down, and then I stopped thinking about it.").returncode, 0)
         res = json.loads(_cli("apply", str(self.book)).stdout)
         self.assertEqual(res["paragraphs_applied"], 1)
         self.assertTrue(res["post_apply_hook"]["ran"])
@@ -585,7 +585,7 @@ class DefenseRound2Tests(unittest.TestCase):
             (ProjectState(book).dir / "config.json").write_text(json.dumps({"post_apply_hook": {"cmd": [
                 sys.executable, "-c", "import sys; print('gate FAILED'); sys.exit(2)"]}}), encoding="utf-8")
             r = _cli("decide", str(book), "--id", P3, "--action", "custom", "--text",
-                     "I sat there a while longer. I thought about what I would say.", "--apply")
+                     "I sat there a while longer. The streetlight above the car flickered. I thought about what I would say if she came down, and then I stopped thinking about it.", "--apply")
             self.assertEqual(r.returncode, 2)
             self.assertIn("POST-APPLY HOOK FAILED", r.stderr)
 

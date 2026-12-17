@@ -100,7 +100,7 @@ def _nlp() -> Any | None:
     except Exception:  # noqa: BLE001 - e.g. a replaced sys.stdout during import: transient, retry later
         return None
     try:
-        nlp = spacy.load("en_core_web_sm", disable=["ner", "lemmatizer"])
+        nlp = spacy.load("en_core_web_sm")
     except Exception:  # noqa: BLE001 - model missing or load failed: report fallback, retry next time
         return None
     _NLP_CACHE["nlp"] = nlp
@@ -180,7 +180,9 @@ def _proper_nouns(text: str, known: set[str] | None = None, liberal: bool = Fals
                 continue
             # A sentence opener tagged PROPN is unreliable on its own (spaCy tags "Paragraph",
             # "Filler"...): require that the scene also uses it as a name.
-            if t.is_sent_start and not liberal and not (known and t.text.lower() in known):
+            # A sentence opener the NER reads as a person/place/org is a name ("Rachel had left...").
+            if (t.is_sent_start and not liberal and not (known and t.text.lower() in known)
+                    and t.ent_type_ not in _NAME_ENTS):
                 continue
             names.add(t.text)
     for _s, _e, sent in split_sentence_spans(text):  # raw splitter: openers inside quotes are openers
@@ -201,12 +203,230 @@ def _proper_nouns(text: str, known: set[str] | None = None, liberal: bool = Fals
 def _numbers(text: str) -> set[str]:
     nums = set(re.findall(r"\b\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th)?\b", text))
     for w in _WORD_RE.findall(text.lower()):
-        if w in SPELLED_NUMBERS or w in _ORDINALS:
+        if w in SPELLED_NUMBERS or w in _ORDINALS or w in _FREQUENCY_WORDS:
             nums.add(w)
+    # "once" is a count only in "read it once"; not "at once", "once more/again", "for once",
+    # "once upon", or a clause-opening "Once she left".
+    if "once" in nums and not re.search(
+            r"(?<!\bat )(?<!\bfor )(?<![.!?;:]\s)(?<!^)\bonce\b(?!\s+(?:more|again|upon|and for all))",
+            text, re.IGNORECASE):
+        nums.discard("once")
     nlp = _nlp()
     if nlp is not None:  # "one" only where the parser reads it as a number ("one brother", not "no one")
         nums |= {t.text.lower() for t in nlp(text) if t.text.lower() == "one" and t.pos_ == "NUM"}
     return nums
+
+
+_FREQUENCY_WORDS = {"once", "twice", "thrice"}
+_NAME_ENTS = {"PERSON", "GPE", "LOC", "FAC", "ORG", "NORP"}
+_PERSON_MAP = {"i": "1s", "me": "1s", "myself": "1s", "we": "1p", "us": "1p", "ourselves": "1p",
+               "he": "3m", "him": "3m", "himself": "3m", "she": "3f", "her": "3f", "herself": "3f",
+               "they": "3p", "them": "3p", "themselves": "3p", "you": "2", "yourself": "2"}
+_THIRD = {"3m", "3f", "3p"}
+_NEG_IMPLICATIVES = {
+    f"{b}{s}" for b in ("refuse", "decline", "cease") for s in ("", "s", "d")
+} | {f"{b}{s}" for b in ("fail", "avoid", "prevent", "neglect") for s in ("", "s", "ed", "ing")} | {
+    "refusing", "declining", "ceasing", "deny", "denies", "denied", "denying",
+    "forget", "forgets", "forgot", "forgotten", "forgetting", "stop", "stops", "stopped", "stopping",
+}
+_NEG_ADVERBS = {"never", "hardly", "barely", "scarcely", "seldom", "rarely", "not", "n't", "n’t"}
+_NEG_PRONOUNS = {"nothing", "nobody", "none", "nowhere", "no", "noone"}
+
+
+def _vlemma(tok: Any) -> str:
+    """spaCy's lemma for a verb ("lied" -> "lie"), falling back to the stdlib stemmer."""
+    lem = (getattr(tok, "lemma_", "") or "").lower()
+    return lem if lem and lem != "-pron-" else lemma(tok.text.lower())
+
+
+def _participant(tok: Any) -> str | None:
+    w = tok.text.lower()
+    if w in _PERSON_MAP:
+        return _PERSON_MAP[w]
+    if tok.pos_ == "PROPN":
+        return w
+    if tok.pos_ == "NOUN":
+        return "n:" + lemma(w)  # "the boy", "her mother": tracked for swaps, not for wording
+    return None
+
+
+def _clause_roles(text: str) -> list[tuple[str, str | None, str | None]]:
+    """(verb lemma, agent, patient) for every verb with a person/name participant.
+    Passive voice is resolved (nsubjpass = patient, by-agent = agent)."""
+    nlp = _nlp()
+    if nlp is None or not text.strip():
+        return []
+    out = []
+    for t in nlp(text):
+        # A predicate is a verb, or anything the parser gave a subject/object (it mis-tags "bit").
+        if t.pos_ != "VERB" and not any(c.dep_ in {"nsubj", "nsubjpass", "dobj"} for c in t.children):
+            continue
+        if t.pos_ == "AUX" and t.dep_ in {"aux", "auxpass"}:
+            continue
+        agent = patient = None
+        for c in t.children:
+            if c.dep_ == "nsubj":
+                agent = _participant(c)
+            elif c.dep_ == "nsubjpass":
+                patient = _participant(c)
+            elif c.dep_ in {"dobj", "dative"} and patient is None:
+                patient = _participant(c)
+            elif c.dep_ == "agent":
+                for g in c.children:
+                    if g.dep_ == "pobj":
+                        agent = _participant(g)
+        head = t
+        while agent is None and head.dep_ == "conj" and head.head is not head:
+            head = head.head
+            agent = next((_participant(c) for c in head.children if c.dep_ == "nsubj"), None)
+        if agent or patient:
+            passive = any(c.dep_ in {"nsubjpass", "auxpass"} for c in t.children)
+            out.append((_vlemma(t), agent, patient, passive))
+    return out
+
+
+def _same_party(x: str | None, y: str | None) -> bool:
+    if x is None or y is None or x == y:
+        return True
+    # A name/noun and a third-person pronoun can be the same person ("She nodded" -> "Helen
+    # nodded"); a reworded common noun ("the man" -> "the stranger", "the man" -> "Marcus") is
+    # wording, caught by the swap test if it trades roles.
+    codes = set(_PERSON_MAP.values())
+    if (x in _THIRD and y not in codes) or (y in _THIRD and x not in codes):
+        return True
+    return (x.startswith("n:") and y not in codes) or (y.startswith("n:") and x not in codes)
+
+
+def _role_changes(a_text: str, b_text: str) -> list[str]:
+    from collections import defaultdict
+
+    ra, rb = defaultdict(list), defaultdict(list)
+    roles_a, roles_b = _clause_roles(a_text), _clause_roles(b_text)
+    for v, ag, pa, _ps in roles_a:
+        ra[v].append((ag, pa))
+    for v, ag, pa, _ps in roles_b:
+        rb[v].append((ag, pa))
+    out = []
+    # Verb-agnostic: a full (agent, patient) pair reversed under any verb ("I hit Rachel" ->
+    # "Rachel gave me a blow").
+    pairs_a = {(ag, pa) for _v, ag, pa, _p in roles_a if ag and pa and ag != pa}
+    pairs_b = {(ag, pa) for _v, ag, pa, _p in roles_b if ag and pa and ag != pa}
+    if any((p, a) in pairs_b and (a, p) not in pairs_b for a, p in pairs_a):
+        out.append("(agent and patient reversed)")
+    # Agent erased by an agentless passive ("Helen hit Rachel" -> "Rachel was hit").
+    by_a = {v: (ag, pa) for v, ag, pa, _p in roles_a}
+    for v, ag, pa, ps in roles_b:
+        oa = by_a.get(v)
+        if ps and ag is None and oa and oa[0] and not oa[0].startswith("n:") and pa == oa[1]:
+            out.append(f"{v} (agent dropped by a passive)")
+    # Surface backstop for parses that miss the clause ("The dog bit Marcus" read as a compound
+    # noun): the same words with the participants in a different order is a role swap.
+    nlp = _nlp()
+    sa = [s for _, _, s in sentence_spans(a_text)]
+    sb = [s for _, _, s in sentence_spans(b_text)]
+    if nlp is not None and len(sa) == len(sb):
+        for x, y in zip(sa, sb):
+            wx, wy = sorted(_WORD_RE.findall(x.lower())), sorted(_WORD_RE.findall(y.lower()))
+            if x != y and wx == wy:
+                px = [t.text.lower() for t in nlp(x) if t.pos_ in {"NOUN", "PROPN", "PRON"} and t.dep_ != "pobj"]
+                py = [t.text.lower() for t in nlp(y) if t.pos_ in {"NOUN", "PROPN", "PRON"} and t.dep_ != "pobj"]
+                if sorted(px) == sorted(py) and px != py:
+                    out.append("(participants reordered)")
+                    break
+    for v in ra.keys() & rb.keys():
+        if len(ra[v]) != len(rb[v]):
+            continue
+        for (a1, p1), (a2, p2) in zip(ra[v], rb[v]):
+            swapped = (a2 is not None and a2 == p1 and a2 != a1) or (p2 is not None and p2 == a1 and p2 != p1)
+            if swapped or not _same_party(a1, a2) or not _same_party(p1, p2):
+                out.append(v)
+                break
+    return sorted(out)
+
+
+def _negated_verbs(text: str) -> list[tuple[str, bool]]:
+    nlp = _nlp()
+    if nlp is None or not text.strip():
+        return []
+    out = []
+    for t in nlp(text):
+        if t.pos_ not in {"VERB", "AUX"} or t.dep_ in {"aux", "auxpass"}:
+            continue  # main verbs and copulas ("was not afraid"), not helper auxiliaries
+        neg = any(c.dep_ == "neg" or c.text.lower() in _NEG_ADVERBS for c in t.children)
+        neg = neg or any(c.dep_ in {"dobj", "attr", "nsubj"} and any(g.dep_ == "det" and g.text.lower() == "no"
+                                                                    for g in c.children)
+                         for c in t.children)
+        neg = neg or any(c.dep_ in {"dobj", "nsubj", "npadvmod", "advmod"} and c.text.lower() in _NEG_PRONOUNS
+                         for c in t.children)
+        h = t.head
+        if t.dep_ in {"xcomp", "ccomp"} and h.text.lower() in _NEG_IMPLICATIVES:
+            neg = not neg
+        if t.dep_ == "pcomp" and h.text.lower() == "without":
+            neg = not neg
+        out.append((_vlemma(t), neg))
+    return out
+
+
+_NEG_PREFIX_RE = re.compile(r"^(un|in|im|il|ir|dis|non)(?=[a-z]{4,})")
+
+
+def _prefix_negation_flips(a_text: str, b_text: str) -> list[str]:
+    """"unable" -> "able", "happy" -> "unhappy": a negating prefix added or removed on a kept stem."""
+    ta = {w.lower() for w in _WORD_RE.findall(a_text)}
+    tb = {w.lower() for w in _WORD_RE.findall(b_text)}
+    out = []
+    for src, dst in ((ta, tb), (tb, ta)):
+        for w in src - dst:
+            m = _NEG_PREFIX_RE.match(w)
+            if m and w[m.end():] in dst and w[m.end():] not in src:
+                out.append(w)
+    return sorted(out)
+
+
+def _kept_verb_flips(a_text: str, b_text: str) -> list[str]:
+    """A verb kept by the rewrite whose instances switched polarity uniformly (all negated on one
+    side, none on the other). Repeating the verb ("did not lock" -> "locked it, then locked it
+    again") does not hide it; a side with mixed instances (a negated clause cut) is not a flip."""
+    from collections import defaultdict
+
+    na, nb = defaultdict(list), defaultdict(list)
+    for v, n in _negated_verbs(a_text):
+        na[v].append(n)
+    for v, n in _negated_verbs(b_text):
+        nb[v].append(n)
+    return sorted(v for v in na.keys() & nb.keys()
+                  if (all(na[v]) and not any(nb[v])) or (not any(na[v]) and all(nb[v])))
+
+
+def _parse_polarity_changes(a_text: str, b_text: str) -> list[str]:
+    """Verbs kept by the rewrite whose negation flipped; or a same-length paraphrase that drops
+    every negation ("She never locked the door" -> "She left the door open")."""
+    from collections import defaultdict
+
+    na, nb = defaultdict(list), defaultdict(list)
+    for v, n in _negated_verbs(a_text):
+        na[v].append(n)
+    for v, n in _negated_verbs(b_text):
+        nb[v].append(n)
+    flips = _kept_verb_flips(a_text, b_text)
+    if flips:
+        return flips
+    prefix = _prefix_negation_flips(a_text, b_text)
+    if prefix:
+        return prefix
+    # Backstop: the negator count changed while the content stayed the same ("was not afraid of
+    # Marcus" -> "was afraid of Marcus"); a trim that drops a negated clause has low overlap.
+    ca = {lemma(w) for w in _WORD_RE.findall(a_text.lower())} - _FUNCTION_WORDS - {"not", "never", "no"}
+    cb = {lemma(w) for w in _WORD_RE.findall(b_text.lower())} - _FUNCTION_WORDS - {"not", "never", "no"}
+    if ca and cb and len(_NEGATOR_RE.findall(a_text)) != len(_NEGATOR_RE.findall(b_text)):
+        if len(ca & cb) / max(len(ca), len(cb)) >= 0.6:
+            return ["negation count changed with the same content"]
+    a_neg = [v for v, ns in na.items() if any(ns) and v not in nb]
+    b_has_neg = any(any(ns) for ns in nb.values()) or bool(_NEGATOR_RE.search(b_text))
+    wa, wb = len(_WORD_RE.findall(a_text)), len(_WORD_RE.findall(b_text))
+    if a_neg and not b_has_neg and wa and wb / wa >= 0.6:
+        return [f"{a_neg[0]} (negation dropped in a paraphrase)"]
+    return []
 
 
 _NEGATOR_RE = re.compile(r"\b(?:not|never|no|nobody|nothing|none|neither|nor|nowhere)\b|n['’]t\b", re.IGNORECASE)
@@ -224,9 +444,36 @@ def _actor_sequence(text: str, known: set[str]) -> list[str]:
     return seq
 
 
-def _polarity_changes(original: str, proposed: str) -> list[str]:
-    """Sentences whose negation count changed in a replacement (or a new sentence that negates)."""
+def _changed_sides(original: str, proposed: str) -> tuple[str, str]:
+    """The replaced sentences on each side (pure insertions/deletions excluded)."""
     import difflib
+
+    a = [t for _, _, t in sentence_spans(original)]
+    b = [t for _, _, t in sentence_spans(proposed)]
+    sa, sb = [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "replace":
+            sa.extend(a[i1:i2])
+            sb.extend(b[j1:j2])
+    return " ".join(sa), " ".join(sb)
+
+
+def _polarity_changes(original: str, proposed: str, flagged_phrases: list[str] | None = None) -> list[str]:
+    """Sentences whose negation count changed in a replacement (or a new sentence that negates).
+
+    Negation inside a phrase the detector flagged (a cliché like "without missing a beat" or "a
+    breath she didn't know she was holding") is part of the tell being replaced, not a claim."""
+    import difflib
+
+    if _nlp() is not None:
+        a_side, b_side = _changed_sides(original, proposed)
+        kept_flips = _kept_verb_flips(a_side, b_side)
+        if kept_flips:
+            return kept_flips  # even inside a flagged cliché: "without missing a beat" -> "missed a beat"
+        stripped = a_side
+        for ph in sorted({p for p in flagged_phrases or [] if p and p.strip()}, key=len, reverse=True):
+            stripped = re.sub(rf"(?<!\w){re.escape(ph)}(?!\w)", " ", stripped, flags=re.IGNORECASE)
+        return _parse_polarity_changes(stripped, b_side)
 
     a = [t for _, _, t in sentence_spans(original)]
     b = [t for _, _, t in sentence_spans(proposed)]
@@ -325,6 +572,7 @@ def check_fidelity(
     allow_new_facts: bool = False,
     strict: bool = False,
     require_spacy: bool = False,
+    flagged_phrases: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return {"hard": [...], "warnings": [...], "new_nouns": [...], "new_verbs": [...], "backend": str}.
 
@@ -350,6 +598,9 @@ def check_fidelity(
     # Generous reading for what a rewrite ADDS (catch invented names even as sentence openers);
     # cautious reading for what it DROPS (a sentence opener is not proof of a name).
     orig_lib = {n.lower() for n in _proper_nouns(original, known, liberal=True)}
+    # The NER does not tag a sentence-opening name the same way in every sentence; anything the
+    # original paragraph itself may name counts as known on both sides (consistent actor order).
+    actor_known = known | orig_lib
     prop_lib = {n.lower() for n in _proper_nouns(proposed, known, liberal=True)}
     orig_names = {n.lower() for n in _proper_nouns(original, known)}
     prop_names = prop_lib
@@ -405,9 +656,13 @@ def check_fidelity(
             hard.append(f"Dialogue altered or removed (quotes must be kept verbatim): {altered[0][:60]!r}")
         elif prop_quotes != orig_quotes:
             hard.append("Dialogue reordered, duplicated, or dropped (quoted lines must stay in order, each once).")
-        if not _is_subsequence(_actor_sequence(proposed, known), _actor_sequence(original, known)):
+        if not _is_subsequence(_actor_sequence(proposed, actor_known), _actor_sequence(original, actor_known)):
             hard.append("Who-does-what changed: names/pronouns swapped or reordered (role or attribution swap).")
-        flips = _polarity_changes(original, proposed)
+        a_side, b_side = _changed_sides(original, proposed)
+        roles = _role_changes(a_side, b_side)
+        if roles:
+            hard.append(f"Who-does-what changed (agent/patient swapped or replaced) for: {', '.join(roles[:4])}")
+        flips = _polarity_changes(original, proposed, flagged_phrases)
         if flips:
             hard.append(f"Negation changed in a rewritten sentence (meaning inverted?): {flips[0]!r}")
         if not _is_subsequence(_speaker_sequence(proposed), _speaker_sequence(original)):

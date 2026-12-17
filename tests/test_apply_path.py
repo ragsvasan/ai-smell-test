@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from smell_engine.html_report import render_html_report
 from smell_engine.parser import parse_manuscript
 from smell_engine.profiles import load_profile
+from tests_author_cli import author_cli as _author_cli
 from smell_engine.server import TOKEN_HEADER, allowed_hosts_for, make_handler
 from smell_engine.state import ARCHIVE_PREFIX, ProjectState
 from smell_engine.verifier import import_workbench_decisions, record_audits, submit_and_verify_rewrites
@@ -51,6 +52,8 @@ INVENTED = "I sat in the car with the steering wheel cold under my hands and a n
 
 def _cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([*CLI, *args], capture_output=True, text=True, cwd=str(REPO_ROOT))
+
+
 
 
 def _anchor_for(book: Path, pid: str):
@@ -145,12 +148,13 @@ class ApplyPathCliTests(unittest.TestCase):
         before = book.read_bytes()
         custom = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", INVENTED, "--apply")
         self.assertEqual(custom.returncode, 2, custom.stdout + custom.stderr)
-        self.assertTrue(any("Invented" in h for h in json.loads(custom.stdout)["verification"]["hard_failures"]))
+        self.assertTrue(any("not in the original" in h or "Invented" in h
+                            for h in json.loads(custom.stdout)["verification"]["hard_failures"]))
         self.assertEqual(book.read_bytes(), before)
 
     def _shift_ids(self, book: Path) -> None:
         """Delete p002 so old p003 becomes p002."""
-        res = _cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "delete", "--apply")
+        res = _author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "delete", "--apply")
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_exploit_apply_decisions_force_flag_ignored(self) -> None:
@@ -184,7 +188,7 @@ class ApplyPathCliTests(unittest.TestCase):
         stale = parse_manuscript(book).paragraph_map()["ch01:s01:p001"].content_hash
         res = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "delete", "--apply")
         self.assertEqual(res.returncode, 0, res.stderr)  # old p002 (porch light) is now p001
-        ok = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "Her porch light came on and went off.")
+        ok = _author_cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "Her porch light came on once, then went off.")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         crafted = book.parent / "decisions.json"
         crafted.write_text(json.dumps({"decisions": [
@@ -194,7 +198,7 @@ class ApplyPathCliTests(unittest.TestCase):
         _cli("apply-decisions", str(book), "--input", str(crafted))
         rec = ProjectState(book).load_rewrites()["ch01:s01:p001"]
         self.assertEqual(rec["status"], "approved")
-        self.assertEqual(rec["proposed_text"], "Her porch light came on and went off.")
+        self.assertEqual(rec["proposed_text"], "Her porch light came on once, then went off.")
         self.assertEqual(rec["original_hash"], parse_manuscript(book).paragraph_map()["ch01:s01:p001"].content_hash)
 
     def test_regression_stale_rewrite_never_rebinds_after_delete(self) -> None:
@@ -218,7 +222,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_apply_only_writes_approved(self) -> None:
         book = self._book(PLAIN_BOOK)
-        sub = _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on and went off again."}])
+        sub = _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on once, then went off again."}])
         self.assertEqual(sub["verified"], 1)
         before = book.read_text(encoding="utf-8")
         res = json.loads(_cli("apply", str(book)).stdout)
@@ -238,7 +242,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_remap_never_rebinds_approval_to_duplicate_survivor(self) -> None:
         book = self._book(YEAH_BOOK)
-        ok = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "\"Yeah, yeah.\"")
+        ok = _author_cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "\"Yeah, yeah.\"")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         # Author removes the first "Yeah." by hand, then rescans: the remaining "Yeah." is now unique.
         book.write_text(YEAH_BOOK.replace('"Yeah."\n\n', "", 1), encoding="utf-8")
@@ -266,7 +270,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_stale_record_not_laundered_by_keep(self) -> None:
         book = self._book(PLAIN_BOOK)
-        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on and went off again."}])
+        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on once, then went off again."}])
         # Insert a paragraph above it by hand with no rescan: p002 now holds different text.
         book.write_text(PLAIN_BOOK.replace("# Chapter One\n\n", "# Chapter One\n\nThe street was empty.\n\n", 1), encoding="utf-8")
         self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "keep").returncode, 0)
@@ -277,8 +281,8 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_llm_submit_cannot_displace_approval(self) -> None:
         book = self._book(PLAIN_BOOK)
-        mine = "Her porch light came on and went off."
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", mine).returncode, 0)
+        mine = "Her porch light came on once, then went off."
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", mine).returncode, 0)
         sub = _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch lamp flickered."}])
         self.assertEqual(sub["needs_revision"], 1)
         self.assertIn("Author already decided", sub["results"][0]["error"])
@@ -297,10 +301,10 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_applied_history_survives_keep_and_reapproval(self) -> None:
         book = self._book(PLAIN_BOOK)
-        first = "Her porch light came on and went off."
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", first, "--apply").returncode, 0)
+        first = "Her porch light came on once, then went off."
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", first, "--apply").returncode, 0)
         self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "keep").returncode, 0)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
         rewrites = ProjectState(book).load_rewrites()
         hist = [r for k, r in rewrites.items() if k.startswith(ARCHIVE_PREFIX) and r["status"] == "applied"]
         self.assertEqual([r["proposed_text"] for r in hist], [first])
@@ -313,7 +317,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_apply_reports_skipped_unapproved(self) -> None:
         book = self._book(PLAIN_BOOK)
-        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on and went off again."}])
+        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on once, then went off again."}])
         proc = _cli("apply", str(book))
         res = json.loads(proc.stdout)
         self.assertEqual(res["paragraphs_applied"], 0)
@@ -331,7 +335,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_decide_accept_apply_writes_stored_suggestion(self) -> None:
         book = self._book(PLAIN_BOOK)
-        text = "Her porch light came on and went off again."
+        text = "Her porch light came on once, then went off again."
         _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": text}])
         res = _cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "accept", "--apply")
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -340,7 +344,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_apply_decisions_accepted_writes_file(self) -> None:
         book = self._book(PLAIN_BOOK)
-        text = "Her porch light came on and went off again."
+        text = "Her porch light came on once, then went off again."
         _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": text}])
         p2 = parse_manuscript(book).paragraph_map()["ch01:s01:p002"]
         dec = book.parent / "decisions.json"
@@ -362,10 +366,10 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_regression_resubmit_after_apply_archives_applied(self) -> None:
         book = self._book(PLAIN_BOOK)
-        first = "Her porch light came on and went off."
+        first = "Her porch light came on once, then went off."
         _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": first}])
         self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "accept", "--apply").returncode, 0)
-        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light blinked."}])
+        _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light blinked once, then went off."}])
         rewrites = ProjectState(book).load_rewrites()
         self.assertEqual(rewrites["ch01:s01:p002"]["status"], "verified")
         self.assertTrue(any(k.startswith(ARCHIVE_PREFIX) and r["status"] == "applied" and r["proposed_text"] == first
@@ -376,7 +380,7 @@ class ApplyPathCliTests(unittest.TestCase):
                 "She rinsed the cup at the sink.\n\n\"No.\"\n\nThe priest had already called twice.\n")
         book = self._book(text)
         mine = "\"No, no.\""
-        ok = _cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", mine)
+        ok = _author_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", mine)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         for pid in ("ch01:s01:p001", "ch01:s01:p002"):
             self.assertEqual(_cli("decide", str(book), "--id", pid, "--action", "delete").returncode, 0)
@@ -391,7 +395,7 @@ class ApplyPathCliTests(unittest.TestCase):
 
     def test_exploit_accept_rejects_whitespace_variant_split(self) -> None:
         book = self._book(PLAIN_BOOK)
-        a = "Her porch light came on and went off again."
+        a = "Her porch light came on once, then went off again."
         _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": a}])
         _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on.\n\nIt went off again."}])
         p2 = parse_manuscript(book).paragraph_map()["ch01:s01:p002"]
@@ -456,7 +460,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
 
     def test_regression_apply_reports_orphaned_approvals(self) -> None:
         book = self._book(PLAIN_BOOK)
-        ok = _cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.")
+        ok = _author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         # A delete above does NOT orphan it (alignment carries it to p001) ...
         d = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "delete", "--apply")
@@ -494,7 +498,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
         for via_cli in (True, False):
             book = self._book(text)
             ProjectState(book).save_rewrites({})
-            ok = _cli("decide", str(book), "--id", "ch01:s01:p004", "--action", "custom", "--text", mine)
+            ok = _author_cli("decide", str(book), "--id", "ch01:s01:p004", "--action", "custom", "--text", mine)
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             reported = 0
             if via_cli:
@@ -548,10 +552,10 @@ console.log(JSON.stringify(buildExportPayload().decisions));
         for via in ("decide", "submit"):
             book = self._book(four)
             ProjectState(book).save_rewrites({})
-            self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
+            self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
             book.write_text(inserted, encoding="utf-8")  # no rescan: p002 now holds other text
             if via == "decide":
-                _cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "I sat in the car for a while.")
+                _author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "I sat in the car for a while.")
             else:
                 _submit(book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "I sat in the car for a while."}])
             rewrites = ProjectState(book).load_rewrites()
@@ -563,7 +567,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
         four = "# Chapter One\n\nI sat in the car a while.\n\nHer porch light came on once and went off again.\n\nA dog barked twice somewhere down the block.\n\nShe did not come down.\n"
         book = self._book(four)
         for pid, txt in (("ch01:s01:p001", "I sat in the car for a while."), ("ch01:s01:p003", "A dog barked down the block.")):
-            self.assertEqual(_cli("decide", str(book), "--id", pid, "--action", "custom", "--text", txt).returncode, 0)
+            self.assertEqual(_author_cli("decide", str(book), "--id", pid, "--action", "custom", "--text", txt).returncode, 0)
         book.write_text(four.replace("I sat in the car a while.\n\n", "I sat in the car a while.\n\nThe street was empty.\n\n"), encoding="utf-8")
         proc = _cli("apply", str(book))
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -591,7 +595,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
 
     def test_regression_apply_decisions_reports_orphaned_approvals(self) -> None:
         book = self._book(PLAIN_BOOK)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
         # The approved paragraph itself is edited by hand: the approval cannot be honoured.
         book.write_text(PLAIN_BOOK.replace("came on once", "came on twice"), encoding="utf-8")
         self.assertEqual(_cli("scan", str(book), "--profile", "fiction").returncode, 0)
@@ -603,7 +607,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
 
     def test_regression_apply_reports_unplaceable_approval_without_rescan(self) -> None:
         book = self._book(YEAH_BOOK)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"Yeah, yeah.\"").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"Yeah, yeah.\"").returncode, 0)
         book.write_text(YEAH_BOOK.replace("I sat in the car", "I sat alone in the car"), encoding="utf-8")
         # Hash of p003 unchanged, but its neighbour changed: position no longer provable.
         proc = _cli("apply", str(book))
@@ -616,8 +620,8 @@ console.log(JSON.stringify(buildExportPayload().decisions));
     def test_regression_refresh_moves_approved_record_after_split_apply(self) -> None:
         four = "# Chapter One\n\nI sat in the car a while.\n\nHer porch light came on once and went off again.\n\nA dog barked twice somewhere down the block.\n\nShe did not come down.\n"
         book = self._book(four)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "A dog barked down the block.").returncode, 0)
-        split = _cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "I sat in the car.\n\nI stayed a while.", "--apply")
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "A dog barked down the block.").returncode, 0)
+        split = _author_cli("decide", str(book), "--id", "ch01:s01:p001", "--action", "custom", "--text", "I sat in the car.\n\nI stayed a while.", "--apply")
         self.assertEqual(split.returncode, 0, split.stdout + split.stderr)
         rewrites = ProjectState(book).load_rewrites()
         self.assertEqual(rewrites["ch01:s01:p004"]["status"], "approved")
@@ -643,8 +647,13 @@ console.log(JSON.stringify(buildExportPayload().decisions));
         self.assertEqual(out[0]["anchor"], anchor)
         dec = book.parent / "dec.json"
         dec.write_text(json.dumps({"decisions": out}), encoding="utf-8")
+        before = book.read_text(encoding="utf-8")
         _cli("apply-decisions", str(book), "--input", str(dec), "--apply")
-        self.assertIn("\"Yeah, yeah.\"", book.read_text(encoding="utf-8"))
+        # A decisions file gets the full LLM gate: rewording a quoted line is refused (the author
+        # does that in the live workbench or an interactive `decide`), and the anchor still matched.
+        self.assertEqual(book.read_text(encoding="utf-8"), before)
+        rec = ProjectState(book).load_rewrites().get(pid, {})
+        self.assertNotEqual(rec.get("status"), "approved")
         # Same hash, mismatched anchor on repeated text: dropped on restore.
         key = "ai_smell_workbench_v1_" + meta["root"]
         bad = {pid: {"action": "custom", "text": "x", "hash": chash, "anchor": {**anchor, "ord": 99}}}
@@ -676,7 +685,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
     def test_exploit_approval_on_duplicate_not_rebound_when_text_becomes_unique(self) -> None:
         text = "# Chapter One\n\n\"No.\"\n\nLine one goes here.\n\n\"No.\"\n\nLine two goes here.\n"
         book = self._book(text)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"No, no.\"").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"No, no.\"").returncode, 0)
         # Author removes that second "No." by hand and adds two paragraphs at the top.
         edited = "# Chapter One\n\nTop one.\n\nTop two.\n\n\"No.\"\n\nLine one goes here.\n\nLine two goes here.\n"
         book.write_text(edited, encoding="utf-8")
@@ -689,7 +698,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
     def test_exploit_approval_not_rebound_to_inserted_identical_exchange_above(self) -> None:
         text = "# Chapter One\n\nA1 Marta asked about the funeral.\n\n\"Yeah.\"\n\n\"No.\"\n\n\"Yeah.\"\n"
         book = self._book(text)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"No, no.\"").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p003", "--action", "custom", "--text", "\"No, no.\"").returncode, 0)
         a0 = "A0 Dad asked about the car.\n\n\"Yeah.\"\n\n\"No.\"\n\n\"Yeah.\"\n\n"
         edited = text.replace("# Chapter One\n\n", "# Chapter One\n\n" + a0, 1)
         book.write_text(edited, encoding="utf-8")
@@ -705,7 +714,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
         for rescan in (False, True):
             book = self._book(text)
             ProjectState(book).save_rewrites({})
-            self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "\"No. No.\"").returncode, 0)
+            self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "\"No. No.\"").returncode, 0)
             book.write_text(survivor_text, encoding="utf-8")
             if rescan:
                 self.assertEqual(_cli("scan", str(book), "--profile", "fiction").returncode, 0)
@@ -754,7 +763,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
     def test_exploit_stale_record_not_relaundered_after_unrelated_apply(self) -> None:
         text = "# Chapter One\n\nRain.\n\n\"No.\"\n\nWould he go?\n\n\"No.\"\n\nThe priest.\n\n\"No.\"\n\nThe bells rang on until dark.\n"
         book = self._book(text)
-        r = _cli("decide", str(book), "--id", "ch01:s01:p006", "--action", "custom", "--text", "\"No, no, no.\"")
+        r = _author_cli("decide", str(book), "--id", "ch01:s01:p006", "--action", "custom", "--text", "\"No, no, no.\"")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         # Hand edit (no rescan): the approved third "No." is removed, a new one appears after a coda.
         book.write_text("# Chapter One\n\nRain.\n\n\"No.\"\n\nWould he go?\n\n\"No.\"\n\nThe priest.\n\nCoda.\n\n\"No.\"\n\n"
@@ -765,7 +774,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
 
     def test_regression_decide_custom_on_duplicate_text_applies_that_copy(self) -> None:
         book = self._book(TWO_NO)
-        r = _cli("decide", str(book), "--id", "ch01:s01:p004", "--action", "custom", "--text", "\"No. No.\"", "--apply")
+        r = _author_cli("decide", str(book), "--id", "ch01:s01:p004", "--action", "custom", "--text", "\"No. No.\"", "--apply")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["applied"]["paragraphs_applied"], 1)
         self.assertEqual(book.read_text(encoding="utf-8"), TWO_NO.replace("sink.\n\n\"No.\"", "sink.\n\n\"No. No.\""))
@@ -773,7 +782,7 @@ console.log(JSON.stringify(buildExportPayload().decisions));
     def test_regression_import_refused_custom_archives_stale_approved_prior(self) -> None:
         four = "# Chapter One\n\nI sat in the car a while.\n\nHer porch light came on once and went off again.\n\nA dog barked twice somewhere down the block.\n\nShe did not come down.\n"
         book = self._book(four)
-        self.assertEqual(_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
+        self.assertEqual(_author_cli("decide", str(book), "--id", "ch01:s01:p002", "--action", "custom", "--text", "Her porch light blinked.").returncode, 0)
         book.write_text(four.replace("# Chapter One\n\n", "# Chapter One\n\nThe street was empty.\n\n", 1), encoding="utf-8")
         p2 = parse_manuscript(book).paragraph_map()["ch01:s01:p002"]
         dec = book.parent / "dec.json"
@@ -863,7 +872,7 @@ globalThis.fetch = async () => ({status: 200, json: async () => ({paragraphs_app
         f2.write_text("# Market\n\nThe stalls opened at dawn.\n\n\"Yeah.\"\n\nHe bought two oranges.\n", encoding="utf-8")
         self.assertEqual(_cli("scan", str(d), "--profile", "fiction").returncode, 0)
         ids = {p.text: p.id for p in parse_manuscript(d).paragraphs if p.file_path.endswith("02-market.md")}
-        r = _cli("decide", str(d), "--id", ids['"Yeah."'], "--action", "custom", "--text", "\"Yeah, yeah, yeah.\"")
+        r = _author_cli("decide", str(d), "--id", ids['"Yeah."'], "--action", "custom", "--text", "\"Yeah, yeah, yeah.\"")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         (d / "00-prologue.md").write_text("# Prologue\n\nBefore all of it, the sea.\n", encoding="utf-8")
         b1, b2 = f1.read_bytes(), f2.read_bytes()
@@ -1057,7 +1066,7 @@ class WorkbenchServerTests(unittest.TestCase):
         })
 
     def test_regression_server_rejects_cross_site_writes(self) -> None:
-        self._submit_suggestion("ch01:s01:p002", "Her porch light came on and went off again.")
+        self._submit_suggestion("ch01:s01:p002", "Her porch light came on once, then went off again.")
         approve = {"paragraph_id": "ch01:s01:p002", "action": "accepted"}
         before = self.book.read_text(encoding="utf-8")
 
@@ -1093,14 +1102,14 @@ class WorkbenchServerTests(unittest.TestCase):
         self.assertLess(guard, page.index("localStorage.getItem(STORAGE_KEY)"))
 
     def test_exploit_server_accept_rejects_whitespace_variant_split(self) -> None:
-        a = "Her porch light came on and went off again."
+        a = "Her porch light came on once, then went off again."
         self._submit_suggestion("ch01:s01:p002", a)
         self._submit_suggestion("ch01:s01:p002", "Her porch light came on.\n\nIt went off again.")
         status, _ = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "accepted", "proposed_text": a})
         self.assertEqual(status, 409)
 
     def test_regression_undo_after_resaved_custom_restores_suggestion(self) -> None:
-        sug = "Her porch light came on and went off again."
+        sug = "Her porch light came on once, then went off again."
         for first in ("custom", "accepted", "dismissed"):
             self.book.write_text(PLAIN_BOOK, encoding="utf-8")
             subprocess.run([*CLI, "scan", str(self.book), "--profile", "fiction"], check=True, capture_output=True)
@@ -1118,7 +1127,7 @@ class WorkbenchServerTests(unittest.TestCase):
             self.assertEqual(rec["proposed_text"], sug, first)
 
     def test_regression_server_stale_record_not_laundered_by_dismiss_or_undo(self) -> None:
-        self._submit_suggestion("ch01:s01:p002", "Her porch light came on and went off again.")
+        self._submit_suggestion("ch01:s01:p002", "Her porch light came on once, then went off again.")
         self.book.write_text(PLAIN_BOOK.replace("# Chapter One\n\n", "# Chapter One\n\nThe street was empty.\n\n", 1), encoding="utf-8")
         self.assertEqual(self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "dismissed"})[0], 200)
         self.assertEqual(self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "undo"})[0], 200)
@@ -1126,7 +1135,7 @@ class WorkbenchServerTests(unittest.TestCase):
         live = rewrites.get("ch01:s01:p002", {})
         self.assertNotIn("proposed_text", live)
         self.assertTrue(any(k.startswith(ARCHIVE_PREFIX) and r["status"] == "orphaned"
-                            and r.get("proposed_text") == "Her porch light came on and went off again."
+                            and r.get("proposed_text") == "Her porch light came on once, then went off again."
                             for k, r in rewrites.items()))
         self.assertEqual(self._req("POST", "/api/apply", {})[1]["paragraphs_applied"], 0)
 
@@ -1205,13 +1214,13 @@ class WorkbenchServerTests(unittest.TestCase):
         self.assertTrue(any(k.startswith(ARCHIVE_PREFIX) and r["status"] == "orphaned" for k, r in rewrites.items()))
 
     def test_regression_server_undo_custom_restores_suggestion(self) -> None:
-        self._submit_suggestion("ch01:s01:p002", "Her porch light came on and went off again.")
+        self._submit_suggestion("ch01:s01:p002", "Her porch light came on once, then went off again.")
         status, _ = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "custom", "proposed_text": "Her porch light blinked."})
         self.assertEqual(status, 200)
         self.assertEqual(self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "undo"})[0], 200)
         rec = ProjectState(self.book).load_rewrites()["ch01:s01:p002"]
         self.assertEqual(rec["status"], "verified")
-        self.assertEqual(rec["proposed_text"], "Her porch light came on and went off again.")
+        self.assertEqual(rec["proposed_text"], "Her porch light came on once, then went off again.")
 
     def test_regression_server_token_only_in_live_page(self) -> None:
         status, page = self._req("GET", "/")
@@ -1222,7 +1231,7 @@ class WorkbenchServerTests(unittest.TestCase):
 
     def test_regression_server_gate_and_approved_only_apply(self) -> None:
         self._submit_suggestion("ch01:s01:p001", INVENTED)  # fails the gate
-        self._submit_suggestion("ch01:s01:p002", "Her porch light came on and went off again.")  # passes, unreviewed
+        self._submit_suggestion("ch01:s01:p002", "Her porch light came on once, then went off again.")  # passes, unreviewed
         before = self.book.read_text(encoding="utf-8")
 
         status, res = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p001", "action": "accepted"})
@@ -1248,7 +1257,7 @@ class WorkbenchServerTests(unittest.TestCase):
         self.assertIn("Her porch light came on once and went off again.", after)  # unreviewed suggestion untouched
 
     def test_regression_server_accept_uses_stored_text_and_undo_unapproves(self) -> None:
-        self._submit_suggestion("ch01:s01:p002", "Her porch light came on and went off again.")
+        self._submit_suggestion("ch01:s01:p002", "Her porch light came on once, then went off again.")
         status, _ = self._req("POST", "/api/decision", {
             "paragraph_id": "ch01:s01:p002", "action": "accepted", "proposed_text": "INJECTED TEXT",
         })
@@ -1256,11 +1265,28 @@ class WorkbenchServerTests(unittest.TestCase):
         status, _ = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "accepted"})
         self.assertEqual(status, 200)
         self.assertEqual(ProjectState(self.book).load_rewrites()["ch01:s01:p002"]["proposed_text"],
-                         "Her porch light came on and went off again.")
+                         "Her porch light came on once, then went off again.")
         status, _ = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "undo"})
         self.assertEqual(status, 200)
         self.assertEqual(ProjectState(self.book).load_rewrites()["ch01:s01:p002"]["status"], "verified")
         self.assertEqual(self._req("POST", "/api/apply", {})[1]["paragraphs_applied"], 0)
+
+    def test_regression_external_verifier_and_stored_failures_gate_server_entry_and_preview(self) -> None:
+        cfg = ProjectState(self.book).dir / "config.json"
+        cfg.write_text(json.dumps({"external_verifiers": [{"name": "probe", "mode": "block", "cmd": [
+            sys.executable, "-c", "import sys; print('flagged'); sys.exit(1)", "{file}"]}]}), encoding="utf-8")
+        sub = _submit(self.book, [{"paragraph_id": "ch01:s01:p002", "proposed_text": "Her porch light came on once, then went off."}])
+        self.assertEqual(sub["needs_revision"], 1)
+        before = self.book.read_text(encoding="utf-8")
+        status, _body = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "accepted"})
+        self.assertEqual(status, 422)
+        status, prev = self._req("POST", "/api/check-rewrite", {"paragraph_id": "ch01:s01:p002",
+                                                                "proposed_text": "Her porch light came on once."})
+        self.assertFalse(prev["passed"])  # preview runs the same gate as the decision
+        self.assertEqual(self.book.read_text(encoding="utf-8"), before)
+        status, _ = self._req("POST", "/api/decision", {"paragraph_id": "ch01:s01:p002", "action": "accepted",
+                                                        "force": True, "force_reason": "author override"})
+        self.assertEqual(status, 200)
 
 
 if __name__ == "__main__":

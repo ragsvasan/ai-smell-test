@@ -289,6 +289,11 @@ _DASH_SPEECH_TAG_RE = re.compile(
 _ITALIC_SPEECH_RE = re.compile(r"(?<![*\w])\*(?![\s*])[^*]+?(?<![\s*])\*(?![*\w])")
 
 
+_THOUGHT_TAG_RE = re.compile(
+    r"\b(?:thought|thinks|think|said|says|say|whispered|wondered|asked|muttered|told|heard|repeated)\b",
+    re.IGNORECASE)
+
+
 def dialogue_spans(text: str) -> list[tuple[int, int]]:
     """Character spans inside quoted speech: “curly”, "straight", and *italic* speech.
 
@@ -300,13 +305,23 @@ def dialogue_spans(text: str) -> list[tuple[int, int]]:
     for i, ch in enumerate(text):
         if ch == '"':
             if open_at is None:
+                if i > 0 and text[i - 1].isdigit():
+                    continue  # an inch mark (5'10"), never an opening quote
                 open_at = i
             else:
                 spans.append((open_at, i + 1))
                 open_at = None
     if open_at is not None:
         spans.append((open_at, len(text)))
-    spans.extend((m.start(), m.end()) for m in _ITALIC_SPEECH_RE.finditer(text))
+    # Italics are speech/thought only when clause-like (*Don't look back,* she thought), not inline
+    # emphasis (She *really* hated it): two+ words with punctuation, or four+ words.
+    for m in _ITALIC_SPEECH_RE.finditer(text):
+        inner = m.group(0)[1:-1]
+        n_words = len(inner.split())
+        near = text[max(0, m.start() - 30):m.start()] + " " + text[m.end():m.end() + 30]
+        if ((n_words >= 2 and re.search(r"[,.;:?!…—]", inner)) or n_words >= 4
+                or _THOUGHT_TAG_RE.search(near)):
+            spans.append((m.start(), m.end()))
     # Dash-introduced speech ("— I'll wait, he said."): from the dash to the speech tag (or the end).
     lead = len(text) - len(text.lstrip())
     if text[lead:lead + 1] in {"—", "–"}:

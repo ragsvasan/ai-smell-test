@@ -5,7 +5,7 @@
       "id": "throat_clearing",
       "name": "Meta-Announcement",
       "severity": "severe",
-      "pattern": "\\b(delve into|let['']s break it down|it is important to note that|it['']s worth noting that|bear in mind that|let['']s dive in|needless to say|it goes without saying|with that in mind|that being said|in this context|in this regard|suffice it to say|without further ado)\\b",
+      "pattern": "\\b(delve into|let['’]s break it down|it is important to note that|it['’]s worth noting that|bear in mind that|let['’]s dive in|needless to say|it goes without saying|with that in mind|that being said|in this context|in this regard|suffice it to say|without further ado)\\b",
       "flags": "gi",
       "message": "AI throat clearing. Delete the modifier and state the assertion directly."
     },
@@ -53,7 +53,7 @@
       "id": "binary_symmetry",
       "name": "Symmetrical Contrast",
       "severity": "structural",
-      "pattern": "(it['']s not just\\s+[\\w\\s,]+it['']s\\s+(also\\s+)?|not (only|just|merely)\\s+[\\w\\s,]+but (also\\s+)?|not because\\s+[\\w\\s]+\\s*but because)",
+      "pattern": "(it['’]s not just\\s+[\\w\\s,]+it['’]s\\s+(also\\s+)?|not (only|just|merely)\\s+[\\w\\s,]+but (also\\s+)?|not because\\s+[\\w\\s]+\\s*but because)",
       "flags": "gi",
       "message": "Manufactured binary symmetry. Human speech drifts and digresses; it doesn't mirror."
     },
@@ -69,7 +69,7 @@
       "id": "antithesis_framing",
       "name": "Antithesis Framing",
       "severity": "structural-soft",
-      "pattern": "(it['']?s not about\\s+[\\w\\s,]{1,40}?it['']?s about|less about\\s+[\\w\\s,]{1,40}?more about|the (question|point|issue) (is|isn['']?t|wasn['']?t)\\s+[\\w\\s,]{1,40}?it['']?s)",
+      "pattern": "(it['’]?s not about\\s+[\\w\\s,]{1,40}?it['’]?s about|less about\\s+[\\w\\s,]{1,40}?more about|the (question|point|issue) (is|isn['’]?t|wasn['’]?t)\\s+[\\w\\s,]{1,40}?it['’]?s)",
       "flags": "gi",
       "message": "Manufactured ‘it’s not about X, it’s about Y’ contrast. State the point directly."
     },
