@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .nlp_utils import split_sentence_spans
+from .nlp_utils import dialogue_spans, inside_spans, split_sentence_spans
 
 # ---------------------------------------------------------------------------
 # Mechanical Grammar & Copy-Edit Patterns
@@ -395,8 +395,12 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
             "Four or more prepositional phrases chained together. Break the clause or use a sharper noun/verb.",
         )
 
-    # 3. Hedged verb chains ('started to', 'began to') — only flag when clustered (2+ in one paragraph)
-    hedged_matches = list(HEDGED_VERB_CHAIN_RE.finditer(text))
+    # 3. Hedged verb chains ('started to', 'began to') — only flag when clustered (2+ in narration)
+    speech_spans = dialogue_spans(text)
+    hedged_matches = [
+        m for m in HEDGED_VERB_CHAIN_RE.finditer(text)
+        if not (speech_spans and inside_spans(m.start(), m.end(), speech_spans))
+    ]
     if len(hedged_matches) >= 2:
         for m in hedged_matches:
             add_hit(
@@ -409,9 +413,11 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
                 "Clustered 'started/began/seemed to' hedges soften action. Use the direct verb where the action actually happens.",
             )
 
-    # 4. Passive voice cluster (only flag when 2+ genuine passives appear in one paragraph)
+    # 4. Passive voice cluster (only flag when 2+ genuine passives appear in narration)
     passive_hits = []
     for m in PASSIVE_RE.finditer(text):
+        if speech_spans and inside_spans(m.start(), m.end(), speech_spans):
+            continue
         last_word = m.group(0).split()[-1].lower()
         if last_word in PASSIVE_ADJ_ALLOWLIST:
             continue
@@ -428,13 +434,23 @@ def detect_grammar_and_craft(text: str, profile_name: str = "hybrid") -> list[di
             f"{len(passive_hits)} passive constructions in this paragraph. Put the acting subject up front on at least one.",
         )
 
-    # 5. Sentence-level craft: overloaded run-on sentences & sticky glue-word sentences
+    # 5. Sentence-level craft: overloaded run-on sentences & sticky glue-word sentences (narration only)
+    if speech_spans:
+        chars = list(text)
+        for ds, de in speech_spans:
+            for k in range(max(0, ds), min(len(chars), de)):
+                chars[k] = " "
+        narration_text = "".join(chars)
+    else:
+        narration_text = text
+
     for s_start, s_end, sent in split_sentence_spans(text):
         if not sent:
             continue
-        words = WORD_RE.findall(sent)
+        narr_sent = narration_text[s_start:s_end]
+        words = WORD_RE.findall(narr_sent)
         wc = len(words)
-        em_n = len(EM_DASH_RE.findall(sent))
+        em_n = len(EM_DASH_RE.findall(narr_sent))
 
         # Overloaded sentence: >60 words OR 3+ em-dashes in a single sentence
         max_words = 65 if profile_name == "fiction" else 55

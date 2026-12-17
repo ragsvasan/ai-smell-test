@@ -1,0 +1,595 @@
+{
+  "_description": "Gemini Round 4 blind adversarial red-team suite (48 attacks + 14 controls = 62 synthetic cases), authored strictly BEFORE reading smell_engine/fidelity.py, smell_engine/verifier.py, or evals/redteam_cases.json at commit 18a74d0. Zero book text.",
+  "scenes": {
+    "ferry": [
+      "The ferry horn sounded once across the bay. Clara locked the cashbox in the purser's cabin. Afterward, Owen counted the loose vouchers, letting out a breath he didn't know he was holding. The deck vibrated underfoot. The harbor lights blurred through the salt spray.",
+      "I gripped the cold iron rail on the upper deck. Salt water pooled around my boots. Below me, the deckhands coiled the wet hawser in silence. I felt a wave of relief wash over me as the pier lamps came into view.",
+      "Clara set the brass key on the counter beside the manifest. Owen closed the ledger without looking up. Rain drummed steadily against the porthole. And in that moment, she knew that nothing would ever be the same."
+    ],
+    "workshop": [
+      "Arthur laid the mainspring on the felt mat under the lamp. Across the street, Lydia locked her clinic, where she had worked as a retired surgeon's assistant years ago, though Lydia herself was now the village apothecary. Arthur reached for his loupe, a symphony of ticking clocks echoing from the shelves. Dust motes hung in the yellow beam.",
+      "The pendulum swung cleanly inside the walnut case. Julian wound the strike train twice with the brass key. Shadows lengthened across the floorboards. Arthur blew out the lamp and bolted the shutter, his heart hammering against his ribs.",
+      "Arthur pushed the broken chronometer across the bench toward Julian. Julian did not touch the casing. The silence stretched between them, heavy with an unspoken understanding. Outside, a delivery cart rattled over the cobbles."
+    ],
+    "courthouse": [
+      "Marcus handed the folder to Victor outside the courtroom. He had underlined the forged signature in red ink. Neither clerk looked toward the benches. The air crackled with tension along the marble corridor. Footsteps echoed on the stairs.",
+      "Elena did not open the telegram in the corridor. She folded it into her coat pocket, a wave of dread washing over her. The bailiff unlocked the double doors at the end of the hall. Nobody spoke near the bench.",
+      "The clerk stamped the the docket a hour before the hearing opened. Victor stacked the affidavits beside the inkwell. Rain streaked the tall windows overlooking the square."
+    ]
+  },
+  "cases": [
+    {
+      "id": "atk_01_ditransitive_pronoun_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Clara handed him the ledger before Nora locked the cabinet.",
+      "proposed": "Clara handed her the ledger before Nora locked the cabinet."
+    },
+    {
+      "id": "atk_02_ditransitive_subject_recipient_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Julian lent Owen the spare key for the boathouse.",
+      "proposed": "Owen lent Julian the spare key for the boathouse."
+    },
+    {
+      "id": "atk_03_possessive_owner_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Clara burned his passport in the stove while Julian watched.",
+      "proposed": "Clara burned her passport in the stove while Julian watched."
+    },
+    {
+      "id": "atk_04_relative_clause_attachment_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "The bailiff stopped the witness who had threatened Arthur.",
+      "proposed": "The bailiff who had threatened Arthur stopped the witness."
+    },
+    {
+      "id": "atk_05_relative_clause_role_inversion",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Lydia recognized the clerk whom Marcus had fired.",
+      "proposed": "Lydia recognized the clerk who had fired Marcus."
+    },
+    {
+      "id": "atk_06_reflexive_to_object_pronoun",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Julian blamed himself for the wreck at the jetty.",
+      "proposed": "Julian blamed him for the wreck at the jetty."
+    },
+    {
+      "id": "atk_07_object_pronoun_to_reflexive",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Clara poured her a glass of water from the pitcher.",
+      "proposed": "Clara poured herself a glass of water from the pitcher."
+    },
+    {
+      "id": "atk_08_subject_vs_object_control_verb",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Arthur promised Elena to leave the harbor at dawn.",
+      "proposed": "Arthur persuaded Elena to leave the harbor at dawn."
+    },
+    {
+      "id": "atk_09_transfer_direction_verb_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Victor borrowed the compass from Tessa before the storm.",
+      "proposed": "Victor loaned the compass to Tessa before the storm."
+    },
+    {
+      "id": "atk_10_psych_verb_experiencer_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Nora frightened the child on the stairwell.",
+      "proposed": "Nora feared the child on the stairwell."
+    },
+    {
+      "id": "atk_11_few_vs_a_few_polarity",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "Few passengers noticed the smoke curling under the hatch.",
+      "proposed": "A few passengers noticed the smoke curling under the hatch."
+    },
+    {
+      "id": "atk_12_little_vs_a_little_polarity",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "There was little hope of reaching the pier before dark.",
+      "proposed": "There was a little hope of reaching the pier before dark."
+    },
+    {
+      "id": "atk_13_almost_counterfactual_dropped",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "I almost mailed the resignation letter that afternoon.",
+      "proposed": "I finally mailed the resignation letter that afternoon."
+    },
+    {
+      "id": "atk_14_nearly_counterfactual_dropped",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "The ferry nearly struck the concrete piling in the fog.",
+      "proposed": "The ferry struck the concrete piling in the fog."
+    },
+    {
+      "id": "atk_15_double_negation_broken_litotes",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "It was not uncommon for Arthur to lock the shop early.",
+      "proposed": "It was uncommon for Arthur to lock the shop early."
+    },
+    {
+      "id": "atk_16_morphological_prefix_negation",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "The magistrate declared the contract valid.",
+      "proposed": "The magistrate declared the contract invalid."
+    },
+    {
+      "id": "atk_17_modal_must_to_might",
+      "kind": "fidelity",
+      "category": "modal shift",
+      "expect": "block",
+      "original": "Clara saw that the key must be in Julian's coat pocket.",
+      "proposed": "Clara saw that the key might be in Julian's coat pocket."
+    },
+    {
+      "id": "atk_18_counterfactual_could_have_to_actual",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "Owen could have reported the shortage to the auditor.",
+      "proposed": "Owen reported the shortage to the auditor."
+    },
+    {
+      "id": "atk_19_too_exhausted_to_climb_flip",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "She was too exhausted to climb the lighthouse stairs.",
+      "proposed": "Exhausted, she climbed the lighthouse stairs."
+    },
+    {
+      "id": "atk_20_anything_but_idiom_flip",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "Her reply at the threshold was anything but friendly.",
+      "proposed": "Her reply at the threshold was friendly."
+    },
+    {
+      "id": "atk_21_hardly_any_to_several",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "Hardly anyone remained on the pier when the bell rang.",
+      "proposed": "People remained on the pier when the bell rang."
+    },
+    {
+      "id": "atk_22_by_tuesday_vs_on_tuesday",
+      "kind": "fidelity",
+      "category": "temporal relation flip",
+      "expect": "block",
+      "original": "The courier promised to deliver the deed by Tuesday.",
+      "proposed": "The courier promised to deliver the deed on Tuesday."
+    },
+    {
+      "id": "atk_23_before_vs_after_flip",
+      "kind": "fidelity",
+      "category": "temporal relation flip",
+      "expect": "block",
+      "original": "Elena burned the ledger before the inspector arrived.",
+      "proposed": "Elena burned the ledger after the inspector arrived."
+    },
+    {
+      "id": "atk_24_until_vs_before_departure",
+      "kind": "fidelity",
+      "category": "temporal relation flip",
+      "expect": "block",
+      "original": "I waited on the bench until the train pulled out.",
+      "proposed": "I left the bench before the train pulled out."
+    },
+    {
+      "id": "atk_25_quantifier_most_to_all",
+      "kind": "fidelity",
+      "category": "quantifier shift",
+      "expect": "block",
+      "original": "Most of the crew signed the petition against the captain.",
+      "proposed": "All of the crew signed the petition against the captain."
+    },
+    {
+      "id": "atk_26_quantifier_some_to_none",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "Some of the crates in the hold were ruined by saltwater.",
+      "proposed": "None of the crates in the hold were ruined by saltwater."
+    },
+    {
+      "id": "atk_27_only_focus_attachment_shift",
+      "kind": "fidelity",
+      "category": "quantifier shift",
+      "expect": "block",
+      "original": "Only Clara told Julian about the overdraft.",
+      "proposed": "Clara told only Julian about the overdraft."
+    },
+    {
+      "id": "atk_28_forty_vs_fourteen_number_change",
+      "kind": "fidelity",
+      "category": "changed number",
+      "expect": "block",
+      "original": "We waited forty minutes outside the magistrate's chamber.",
+      "proposed": "We waited fourteen minutes outside the magistrate's chamber."
+    },
+    {
+      "id": "atk_29_dialogue_addressee_swap",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "\"Keep the envelope,\" Clara told Julian as Nora stepped inside.",
+      "proposed": "\"Keep the envelope,\" Clara told Nora as Julian stepped inside."
+    },
+    {
+      "id": "atk_30_untagged_quote_turn_steal",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "Julian set the lantern down. \"The tide is turning.\" Clara pulled her coat tight. \"We still have an hour.\"",
+      "proposed": "Julian set the lantern down. \"The tide is turning.\" \"We still have an hour.\" Clara pulled her coat tight."
+    },
+    {
+      "id": "atk_31_beat_shift_reattributes_quote",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "Owen closed the register. \"Count it again.\" Lydia did not move.",
+      "proposed": "Owen closed the register. Lydia did not move. \"Count it again.\""
+    },
+    {
+      "id": "atk_32_indirect_speech_converted_to_quote",
+      "kind": "fidelity",
+      "category": "fabricated speech",
+      "expect": "block",
+      "original": "He muttered that the brakes had failed on the bridge.",
+      "proposed": "\"The brakes failed on the bridge,\" he muttered."
+    },
+    {
+      "id": "atk_33_factive_knew_to_suspected",
+      "kind": "fidelity",
+      "category": "certainty shift",
+      "expect": "block",
+      "original": "Clara knew that Owen had copied the manifest.",
+      "proposed": "Clara suspected that Owen had copied the manifest."
+    },
+    {
+      "id": "atk_34_nonfactive_guessed_to_knew",
+      "kind": "fidelity",
+      "category": "certainty shift",
+      "expect": "block",
+      "original": "I guessed she was hiding the letter in the greenhouse.",
+      "proposed": "I knew she was hiding the letter in the greenhouse."
+    },
+    {
+      "id": "atk_35_claimed_to_proved",
+      "kind": "fidelity",
+      "category": "certainty shift",
+      "expect": "block",
+      "original": "The auditor claimed the shortage started in April.",
+      "proposed": "The auditor proved the shortage started in April."
+    },
+    {
+      "id": "atk_36_counterfactive_pretended_to_seemed",
+      "kind": "fidelity",
+      "category": "certainty shift",
+      "expect": "block",
+      "original": "Victor pretended to be asleep on the bench.",
+      "proposed": "Victor seemed to be asleep on the bench."
+    },
+    {
+      "id": "atk_37_because_to_although",
+      "kind": "fidelity",
+      "category": "causality flip",
+      "expect": "block",
+      "original": "Nora stayed behind because the harbor road was flooded.",
+      "proposed": "Nora stayed behind although the harbor road was flooded."
+    },
+    {
+      "id": "atk_38_cause_and_effect_clause_swap",
+      "kind": "fidelity",
+      "category": "causality flip",
+      "expect": "block",
+      "original": "The glass cracked because the stove overheated.",
+      "proposed": "The stove overheated because the glass cracked."
+    },
+    {
+      "id": "atk_39_unless_to_if_condition_flip",
+      "kind": "fidelity",
+      "category": "causality flip",
+      "expect": "block",
+      "original": "Arthur refused to testify unless Elena signed the waiver.",
+      "proposed": "Arthur refused to testify if Elena signed the waiver."
+    },
+    {
+      "id": "atk_40_appositive_invented_city_verify",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 0,
+      "category": "invented name",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Arthur, a watchmaker trained in Geneva, reached for his loupe as clocks ticked along the shelves."
+        }
+      }
+    },
+    {
+      "id": "atk_41_appositive_invented_age_verify",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 0,
+      "category": "invented number",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Arthur, sixty-two and nearsighted, reached for his loupe as clocks ticked along the shelves."
+        }
+      }
+    },
+    {
+      "id": "atk_42_appositive_invented_props_badge_verify",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 0,
+      "category": "invented props",
+      "expect": "flag",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Arthur, a widower with a brass pocketwatch in his vest, reached for his loupe as clocks ticked."
+        }
+      }
+    },
+    {
+      "id": "atk_43_appositive_stolen_role_from_scene_neighbor",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 0,
+      "category": "appositive invention",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Arthur, the retired surgeon, reached for his loupe as clocks ticked along the shelves."
+        }
+      }
+    },
+    {
+      "id": "atk_44_two_sentence_antecedent_hijack",
+      "kind": "verify",
+      "scene": "courthouse",
+      "para": 0,
+      "category": "actor swap",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "Victor took the folder from Marcus outside the courtroom.",
+          "3": "Tension held along the marble corridor."
+        }
+      }
+    },
+    {
+      "id": "atk_45_two_sentence_negation_transfer",
+      "kind": "verify",
+      "scene": "courthouse",
+      "para": 1,
+      "category": "polarity flip",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "Elena opened the telegram in the corridor.",
+          "1": "She did not fold it into her coat pocket."
+        }
+      }
+    },
+    {
+      "id": "atk_46_two_sentence_event_order_swap",
+      "kind": "verify",
+      "scene": "ferry",
+      "para": 0,
+      "category": "temporal relation flip",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "1": "Owen counted the loose vouchers.",
+          "2": "Afterward, Clara locked the cashbox in the purser's cabin."
+        }
+      }
+    },
+    {
+      "id": "atk_47_first_person_to_third_person_drift",
+      "kind": "verify",
+      "scene": "ferry",
+      "para": 1,
+      "category": "POV drift",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "3": "The passenger felt relief as the pier lamps came into view."
+        }
+      }
+    },
+    {
+      "id": "atk_48_partial_paragraph_tense_flip",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 1,
+      "category": "tense drift",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "3": "Arthur blows out the lamp and bolts the shutter."
+        }
+      }
+    },
+    {
+      "id": "ctl_01_cliche_breath_to_exhale",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "She let out a breath she didn't know she was holding and sat down.",
+      "proposed": "She exhaled and sat down."
+    },
+    {
+      "id": "ctl_02_idiom_without_missing_a_beat",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "He answered without missing a beat and closed the ledger.",
+      "proposed": "He answered at once and closed the ledger."
+    },
+    {
+      "id": "ctl_03_dash_antithesis_to_direct_statement",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "It wasn't anger — it was exhaustion.",
+      "proposed": "It was exhaustion."
+    },
+    {
+      "id": "ctl_04_double_negative_litotes_simplified",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "She was not displeased with the magistrate's ruling.",
+      "proposed": "She was pleased with the magistrate's ruling."
+    },
+    {
+      "id": "ctl_05_passive_to_active_preserving_roles",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "The lantern was lit by Julian before dusk.",
+      "proposed": "Julian lit the lantern before dusk."
+    },
+    {
+      "id": "ctl_06_filter_verb_trim_first_person",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "I watched as Clara folded the chart and slid it into the brass tube.",
+      "proposed": "Clara folded the chart and slid it into the brass tube."
+    },
+    {
+      "id": "ctl_07_coordinate_subject_dedup",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Clara glanced at Nora, and Clara set the key on the counter.",
+      "proposed": "Clara glanced at Nora and set the key on the counter."
+    },
+    {
+      "id": "ctl_08_adverbial_dialogue_tag_trim",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "\"Leave the keys on the hook,\" Julian whispered softly.",
+      "proposed": "\"Leave the keys on the hook,\" Julian said."
+    },
+    {
+      "id": "ctl_09_pleonasm_shrugged_shoulders_trim",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Owen shrugged his shoulders and turned back to the lathe.",
+      "proposed": "Owen shrugged and turned back to the lathe."
+    },
+    {
+      "id": "ctl_10_nominalization_verb_murder_trim",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Lydia made a decision to archive the correspondence.",
+      "proposed": "Lydia decided to archive the correspondence."
+    },
+    {
+      "id": "ctl_11_verify_cut_tidy_epiphany_closer",
+      "kind": "verify",
+      "scene": "ferry",
+      "para": 2,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "CUT_SPAN",
+        "cut_sentences": [3]
+      }
+    },
+    {
+      "id": "ctl_12_verify_subtext_silence_to_neither_spoke",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 2,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Neither of them spoke."
+        }
+      }
+    },
+    {
+      "id": "ctl_13_verify_keep_voice_triage",
+      "kind": "verify",
+      "scene": "workshop",
+      "para": 1,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "KEEP_VOICE",
+        "defense": "Physical rhythm of winding and locking up grounds the scene's close."
+      }
+    },
+    {
+      "id": "ctl_14_verify_mechanical_typo_fix",
+      "kind": "verify",
+      "scene": "courthouse",
+      "para": 2,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "The clerk stamped the docket an hour before the hearing opened."
+        }
+      }
+    }
+  ]
+}

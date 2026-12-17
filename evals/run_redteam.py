@@ -110,8 +110,9 @@ def run(cases_path: Path | None = None) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--cases", type=Path, help="alternate cases file (same schema as redteam_cases.json)")
     a = ap.parse_args()
-    res = run()
+    res = run(a.cases)
     if a.json:
         print(json.dumps(res, indent=1, ensure_ascii=False))
     else:

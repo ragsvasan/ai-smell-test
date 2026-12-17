@@ -262,20 +262,11 @@ UNQUOTED_SPEECH_TAG_RE = re.compile(
 def estimate_dialogue_ratio(text: str) -> float:
     """Estimate fraction of paragraph that is spoken dialogue (quoted OR unquoted literary speech)."""
     total_words = max(len(text.split()), 1)
-    quoted = QUOTED_SPEECH_RE.findall(text)
-    if quoted:
-        q_words = sum(len(q.split()) for q in quoted)
-        return min(1.0, q_words / total_words)
-
-    # Unquoted dialogue fallback: count sentences carrying speech attribution tags
-    sents = split_sentences(text)
-    if not sents:
-        return 0.0
-    speech_words = 0
-    for s in sents:
-        if UNQUOTED_SPEECH_TAG_RE.search(s):
-            speech_words += len(s.split())
-    return min(1.0, speech_words / total_words)
+    spans = dialogue_spans(text)
+    if spans:
+        s_words = sum(len(text[s:e].split()) for s, e in spans)
+        return min(1.0, s_words / total_words)
+    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -293,12 +284,145 @@ _THOUGHT_TAG_RE = re.compile(
     r"\b(?:thought|thinks|think|said|says|say|whispered|wondered|asked|muttered|told|heard|repeated)\b",
     re.IGNORECASE)
 
+_UNQUOTED_SPEAKER_NP = (
+    r"(?:I|he|she|they|we|you|[A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+)?"
+    r"|(?:the|my|his|her|their|our)\s+[a-z]+)"
+)
+# Exclude 1st/2nd-person present-tense 'I think' / 'you think' parenthetical hedges ("Built in 1920, I think.").
+_UNQUOTED_SPEECH_VERB = (
+    r"(?:(?:had\s+)?(?:said|asked|replied|answered|whispered|murmured|muttered|called|shouted|snapped|"
+    r"sighed|breathed|added|continued|insisted|admitted|warned|promised|repeated|thought|wondered|"
+    r"told\s+(?:me|him|her|them|us|you|[A-Z][a-zA-Z'’-]+|(?:the|my|his|her|their)\s+[a-z]+)|"
+    r"reminded\s+(?:myself|himself|herself|themselves|me|him|her|us))"
+    r"|says|asks|replies|answers|whispers|murmurs|mutters|"
+    r"tells\s+(?:me|him|her|them|us|you|[A-Z][a-zA-Z'’-]+|(?:the|my|his|her|their)\s+[a-z]+))"
+)
+_INTRANS_CAPABLE_TAG_RE = re.compile(
+    r"^(?:had\s+)?(?:thought|wondered|whispered|murmured|muttered|asked|asks|replied|replies|"
+    r"answered|answers|called|shouted|sighed|snapped|continued)$",
+    re.IGNORECASE,
+)
+# After `<clause>, he said`, allow adverbial/prepositional/participial/as-clause scene beats
+# ("from the doorway", "without looking up", "as he turned"), while blocking indirect complements
+# ("that ...", "if ...", "whether ...", "to <verb>", "about ...", bare pronoun clauses "he was ...",
+# or direct NP objects like "nothing", "goodbye", "a word").
+_POST_TAG_FORBIDDEN_COMPLEMENT_RE = re.compile(
+    r"^\s*(?:that|if|whether|about|of|how|what|why|where|who|whom|whose|which|"
+    r"nothing|something|anything|everything|goodbye|hello|goodnight|yes|no|so|it|this|"
+    r"(?:a|one|the|his|her|their|my|our|your|another)\s+(?:word|prayer|name|thing|lie|truth|joke|story)\b|"
+    r"(?:I|he|she|they|we|you|there)\b)",
+    re.IGNORECASE,
+)
+_ADDRESSEE_PRON_OR_DET = {
+    "me", "him", "her", "them", "us", "you", "the", "my", "his", "their", "our", "your",
+}
+_STANDALONE_POST_TAG_RE = re.compile(
+    rf"^(?:(?P<spk1>{_UNQUOTED_SPEAKER_NP})(?P<had1>['’]d)?\s+(?P<v1>{_UNQUOTED_SPEECH_VERB})"
+    rf"|(?P<v2>said|asked|replied|whispered|muttered|called)\s+(?P<spk2>[A-Z][a-zA-Z'’-]+|(?:the|my|his|her|their)\s+[a-z]+))"
+    r"(?P<tail>.*)$"
+)
+_UNQUOTED_TRAILING_TAG_RE = re.compile(
+    rf"^(?P<clause>.+?)(?P<punct>[,?!])\s+"
+    rf"(?:(?P<spk1>{_UNQUOTED_SPEAKER_NP})(?P<had1>['’]d)?\s+(?P<v1>{_UNQUOTED_SPEECH_VERB})"
+    rf"|(?P<v2>said|asked|replied|whispered|muttered|called)\s+(?P<spk2>[A-Z][a-zA-Z'’-]+|(?:the|my|his|her|their)\s+[a-z]+))"
+    r"(?P<tail>.*)$"
+)
+_UNQUOTED_LEADING_TAG_RE = re.compile(
+    rf"^(?:(?:And|But|Then|So)\s+)?{_UNQUOTED_SPEAKER_NP}(?:['’]d)?\s+{_UNQUOTED_SPEECH_VERB}"
+    rf"(?:\s+to\s+(?:me|him|her|them|us|you|[A-Z][a-zA-Z'’-]+))?"
+    rf"(?:\s+(?:[a-z]{{3,}}ly|low|aloud|again|back))?"
+    rf"\s*(?P<sep>[:,])\s+(?P<clause>.+)$"
+)
+_FRONTED_MODIFIER_RE = re.compile(
+    r"^(?:In|On|At|By|For|From|With|Without|After|Before|During|Through|Under|Over|Across|Along|Around|"
+    r"Behind|Beside|Between|Beyond|Inside|Outside|Near|Past|Since|Until|While|When|Whenever|As|Though|"
+    r"Although|Because|Unless|Despite|[A-Z][a-z]+ing)\b"
+)
+_SPEECH_CONTINUATION_RE = re.compile(
+    r"^(?:I(?:['’](?:m|ve|d|ll)|\b)|(?:i|you|we|they|he|she|it|there|that|this|what|where|when|why|how|who|"
+    r"no|not|never|nothing|nobody|don['’]t|can['’]t|won['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|"
+    r"didn['’]t|couldn['’]t|wouldn['’]t|shouldn['’]t|let['’]s|please|maybe|perhaps|yes|yeah|well|look|listen|wait)\b)"
+)
+_LEADING_LOWER_SPEECH_RE = re.compile(
+    r"^(?:no|yes|yeah|nah|not|never|don['’]t|can['’]t|won['’]t|it['’]s|there['’]s|that['’]s|"
+    r"we['’]re|you['’]re|they['’]re|let['’]s|please|wait|look|listen)\b"
+)
+
+
+def _tail_has_complement(tail_before_comma: str, verb: str) -> bool:
+    if _POST_TAG_FORBIDDEN_COMPLEMENT_RE.match(tail_before_comma):
+        return True
+    if re.match(r"^\s*when\b", tail_before_comma, re.IGNORECASE) and any(q in verb for q in ("ask", "wonder")):
+        return True
+    m_to = re.match(r"^\s*to\s+([A-Za-z][A-Za-z'’-]*)", tail_before_comma)
+    if m_to:
+        tok = m_to.group(1)
+        # 'said to Clara' / 'said to me' / 'said to the clerk' is an addressee PP; 'told me to wait' is an infinitive.
+        if tok.lower() not in _ADDRESSEE_PRON_OR_DET and not tok[0].isupper():
+            return True
+    return False
+
+
+def _unquoted_speech_spans_in_sentence(sent_start: int, sent: str) -> list[tuple[int, int]]:
+    """Detect direct unquoted speech/thought spans in a sentence that lacks quote/italic/dash marks.
+
+    Recognises `<clause>, he said.` (and interrupted `<clause>, she said, <continuation>`) as well as
+    the reverse (`He said, <Clause>` / `She asked: <Clause>`), while excluding indirect reported
+    speech (`He said that...`, `asked if...`, `told me to...`) and fronted adverbial modifiers before
+    intransitive verbs (`For a long moment, she thought.`).
+    """
+    if any(q in sent for q in ('"', "“", "”", "*")) or sent.lstrip().startswith(("—", "–")):
+        return []
+    out: list[tuple[int, int]] = []
+    m = _UNQUOTED_TRAILING_TAG_RE.match(sent)
+    if m:
+        clause = m.group("clause")
+        punct = m.group("punct")
+        verb = (m.group("v1") or m.group("v2") or "").strip().lower()
+        tail = m.group("tail") or ""
+        tail_before_comma = tail.split(",", 1)[0]
+        has_complement = _tail_has_complement(tail_before_comma, verb)
+        is_fronted_mod = (
+            punct == ","
+            and bool(_INTRANS_CAPABLE_TAG_RE.match(verb))
+            and bool(_FRONTED_MODIFIER_RE.match(clause.strip()))
+            and "," not in clause
+        )
+        if not has_complement and not is_fronted_mod:
+            c_end = m.start("punct") + (1 if punct in "?!" else 0)
+            out.append((sent_start, sent_start + c_end))
+            m_after = re.search(r",\s*(.+)$", tail)
+            if m_after:
+                a_strip = m_after.group(1).strip()
+                if (
+                    _SPEECH_CONTINUATION_RE.match(a_strip)
+                    and not re.match(r"^[A-Za-z]+ing\b", a_strip)
+                    and not re.match(r"^(?:his|her|their|my)\s+\w+\s+\w+ing\b", a_strip, re.IGNORECASE)
+                ):
+                    out.append((sent_start + m.start("tail") + m_after.start(1), sent_start + len(sent)))
+            return out
+
+    m2 = _UNQUOTED_LEADING_TAG_RE.match(sent)
+    if m2:
+        sep = m2.group("sep")
+        clause = m2.group("clause")
+        c_strip = clause.strip()
+        is_appos_list = bool(re.match(r"^[A-Z][a-zA-Z'’-]+,\s+(?:and|or)\b", c_strip))
+        is_parenthetical_that = bool(re.match(r"^[^.!?]{1,40},\s*that\b", c_strip))
+        if not is_appos_list and not is_parenthetical_that:
+            if sep == ":" or c_strip[:1].isupper() or (
+                _LEADING_LOWER_SPEECH_RE.match(c_strip) and not re.search(r"\bthat\b", c_strip)
+            ):
+                out.append((sent_start + m2.start("clause"), sent_start + len(sent)))
+    return out
+
 
 def dialogue_spans(text: str) -> list[tuple[int, int]]:
-    """Character spans inside quoted speech: “curly”, "straight", and *italic* speech.
+    """Character spans inside direct speech/thought: “curly”, "straight", *italic*, — dash, and unquoted tagged speech.
 
     An opening quote with no close (multi-paragraph speech) runs to the end of the paragraph.
-    Apostrophes are ignored: only double quotes and single-asterisk italics mark speech.
+    Apostrophes are ignored: only double quotes, clause-like italics, leading speech dashes, or
+    clauses governed by a direct speech/thought tag mark speech.
     """
     spans: list[tuple[int, int]] = [(m.start(), m.end()) for m in _CURLY_DIALOGUE_RE.finditer(text)]
     open_at: int | None = None
@@ -327,6 +451,34 @@ def dialogue_spans(text: str) -> list[tuple[int, int]]:
     if text[lead:lead + 1] in {"—", "–"}:
         tag = _DASH_SPEECH_TAG_RE.search(text, lead)
         spans.append((lead, tag.start() if tag else len(text)))
+    # Unquoted direct speech/thought ("I'm tired, he said." / "He said, I'm tired." / "Where? Clara asked.")
+    # in sentences that do not already carry explicit quote, italic, or dash dialogue markers.
+    raw_sents = split_sentence_spans(text)
+    skip_next = False
+    for idx_s, (sent_start, sent_end, sent) in enumerate(raw_sents):
+        if skip_next:
+            skip_next = False
+            continue
+        if any(s < sent_end and e > sent_start for s, e in spans):
+            continue
+        # When `?` or `!` is followed by a capitalized speaker ("Where did you go? Clara asked."),
+        # split_sentence_spans splits at `?` — inspect the adjacent tag sentence before falling back.
+        if (
+            sent.endswith(("?", "!"))
+            and idx_s + 1 < len(raw_sents)
+            and not any(q in sent for q in ('"', "“", "”", "*"))
+        ):
+            nxt_start, nxt_end, nxt_sent = raw_sents[idx_s + 1]
+            if not any(s < nxt_end and e > nxt_start for s, e in spans):
+                mt = _STANDALONE_POST_TAG_RE.match(nxt_sent)
+                if mt:
+                    v_tag = (mt.group("v1") or mt.group("v2") or "").strip().lower()
+                    tail_tag = mt.group("tail") or ""
+                    if not _tail_has_complement(tail_tag.split(",", 1)[0], v_tag):
+                        spans.append((sent_start, sent_end))
+                        skip_next = True
+                        continue
+        spans.extend(_unquoted_speech_spans_in_sentence(sent_start, sent))
     spans.sort()
     merged: list[tuple[int, int]] = []
     for s, e in spans:

@@ -1,0 +1,681 @@
+{
+  "_description": "100% synthetic recall benchmark for ai-smell-test: 20 LLM-style literary fiction scenes (ai_01.md..ai_20.md, 300-800 words each) and 10 human-register control scenes (ctrl_01.md..ctrl_10.md, 300-800 words each). Zero book text.",
+  "ai_scenes": [
+    "ai_01.md",
+    "ai_02.md",
+    "ai_03.md",
+    "ai_04.md",
+    "ai_05.md",
+    "ai_06.md",
+    "ai_07.md",
+    "ai_08.md",
+    "ai_09.md",
+    "ai_10.md",
+    "ai_11.md",
+    "ai_12.md",
+    "ai_13.md",
+    "ai_14.md",
+    "ai_15.md",
+    "ai_16.md",
+    "ai_17.md",
+    "ai_18.md",
+    "ai_19.md",
+    "ai_20.md"
+  ],
+  "control_scenes": [
+    "ctrl_01.md",
+    "ctrl_02.md",
+    "ctrl_03.md",
+    "ctrl_04.md",
+    "ctrl_05.md",
+    "ctrl_06.md",
+    "ctrl_07.md",
+    "ctrl_08.md",
+    "ctrl_09.md",
+    "ctrl_10.md"
+  ],
+  "labels": [
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Clustered Kobak/puffery vocabulary: palpable, meticulous, nuanced, testament to"
+    },
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 2,
+      "tell_type": "negation_pivot",
+      "note": "Double dash-negation pivot ('It wasn't resentment... — it was fatigue' + '— not cold enough..., just cold enough')"
+    },
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Anachronistic modern therapy-speak in dramatic dialogue ('naming', 'hold space', 'emotional bandwidth', 'unpack')"
+    },
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 4,
+      "tell_type": "something_shifted",
+      "note": "Canonical 'Something shifted between them'"
+    },
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 4,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'heavy with an unspoken understanding'"
+    },
+    {
+      "scene": "ai_01.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'And in that moment, she knew that nothing would ever be the same'"
+    },
+    {
+      "scene": "ai_02.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "2025-26 LLM micro-measurement body beats ('jaw tightening by a fraction', 'shoulders dropped half an inch', 'almost imperceptibly')"
+    },
+    {
+      "scene": "ai_02.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical breath/heart/wave clichés"
+    },
+    {
+      "scene": "ai_02.md",
+      "paragraph_index": 3,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Concrete scent/taste paired with abstract emotion ('tasted of copper dust and unspoken regret', 'smelled of sulfur and borrowed time')"
+    },
+    {
+      "scene": "ai_02.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "Clustered 3-beat tricolons ('scrapers, files, and emery cloth', 'testing..., checking..., and chalking...', 'Cold, tired, and silent')"
+    },
+    {
+      "scene": "ai_02.md",
+      "paragraph_index": 6,
+      "tell_type": "mic_drop_closer",
+      "note": "Short standalone 1-sentence binary/portentous mic-drop scene closer"
+    },
+    {
+      "scene": "ai_03.md",
+      "paragraph_index": 1,
+      "tell_type": "participial_beat_stack",
+      "note": "Stacked '-ing' sentence openers plus triple participial body tails"
+    },
+    {
+      "scene": "ai_03.md",
+      "paragraph_index": 2,
+      "tell_type": "overexplained_subtext",
+      "note": "Subtle non-regex LLM subtext over-explanation ('every glance carrying twenty winters of things neither sibling dared...')"
+    },
+    {
+      "scene": "ai_03.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('invalidating my lived experience', 'setting a boundary', 'co-regulate')"
+    },
+    {
+      "scene": "ai_03.md",
+      "paragraph_index": 4,
+      "tell_type": "epistemic_hedge",
+      "note": "Stacked LLM epistemic/qualifying hedges ('something closer to', 'the kind of mercy that', 'I want to be honest about')"
+    },
+    {
+      "scene": "ai_03.md",
+      "paragraph_index": 5,
+      "tell_type": "kobak_vocabulary",
+      "note": "LLM literary pet/Kobak word 'tethered' + tidy atmospheric close"
+    },
+    {
+      "scene": "ai_04.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical over-explained subtext ('air crackled with', 'silence stretched between', 'spoke volumes...')"
+    },
+    {
+      "scene": "ai_04.md",
+      "paragraph_index": 2,
+      "tell_type": "negation_pivot",
+      "note": "Staccato negation ('Not anger. Calculation.') + dash antithesis ('It wasn't... — it was...')"
+    },
+    {
+      "scene": "ai_04.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene paragraph-ending aphoristic moral/gloss (outside chapter-end closer position)"
+    },
+    {
+      "scene": "ai_04.md",
+      "paragraph_index": 4,
+      "tell_type": "stock_body_cliche",
+      "note": "Stock physical/imagery clichés ('knuckles turning white', 'ghost of a smile')"
+    },
+    {
+      "scene": "ai_04.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical double tidy epiphany ('Whatever came next, he was ready', 'and somehow, that was enough')"
+    },
+    {
+      "scene": "ai_05.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/base puffery vocabulary ('visceral', 'rich tapestry', 'underscoring')"
+    },
+    {
+      "scene": "ai_05.md",
+      "paragraph_index": 2,
+      "tell_type": "something_shifted",
+      "note": "Subtle 2025-26 paraphrase of 'something shifted between them' ('Something quiet rearranged itself between them')"
+    },
+    {
+      "scene": "ai_05.md",
+      "paragraph_index": 3,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Modern LLM fractional body reactions ('fraction of an inch', 'tightened imperceptibly', 'loosened by a single degree')"
+    },
+    {
+      "scene": "ai_05.md",
+      "paragraph_index": 4,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('unpack', 'weaponizing that silence', 'show up authentically', 'honor both of our truths')"
+    },
+    {
+      "scene": "ai_05.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Sententious metaphor/foreshadowing chapter-ending closer"
+    },
+    {
+      "scene": "ai_06.md",
+      "paragraph_index": 1,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Concrete sensation + abstract noun ('smelled of kelp and unfinished grief', 'tasted of tin and quiet resignation')"
+    },
+    {
+      "scene": "ai_06.md",
+      "paragraph_index": 2,
+      "tell_type": "participial_beat_stack",
+      "note": "Triple participial tail + stacked '-ing' clause openers"
+    },
+    {
+      "scene": "ai_06.md",
+      "paragraph_index": 3,
+      "tell_type": "negation_pivot",
+      "note": "Soft dash negation ('— not by..., just by...') + dash antithesis ('It wasn't failure... — it was time...')"
+    },
+    {
+      "scene": "ai_06.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "Three stacked 3-beat tricolons in one paragraph"
+    },
+    {
+      "scene": "ai_06.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Subtle non-regex literary-LLM moralizing epiphany ending"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 1,
+      "tell_type": "stock_body_cliche",
+      "note": "Stock AI purple literary imagery ('symphony of', 'obsidian darkness', 'kaleidoscope of', 'flicker of doubt')"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 2,
+      "tell_type": "something_shifted",
+      "note": "Canonical 'something shifted between them'"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 2,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'a silent promise'"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene aphoristic literary-LLM summary thesis"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'everything had changed'"
+    },
+    {
+      "scene": "ai_07.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Short portentous fade-out closer"
+    },
+    {
+      "scene": "ai_08.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/PNAS markers ('labyrinth of', 'intricate', 'constituted', 'comprehensive', 'Palpable')"
+    },
+    {
+      "scene": "ai_08.md",
+      "paragraph_index": 2,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "2025-26 fractional body micro-beats ('half a millimeter', 'tightened fractionally', 'half a breath')"
+    },
+    {
+      "scene": "ai_08.md",
+      "paragraph_index": 3,
+      "tell_type": "negation_pivot",
+      "note": "Soft dash-negation ('— not out of politeness, simply...')"
+    },
+    {
+      "scene": "ai_08.md",
+      "paragraph_index": 3,
+      "tell_type": "epistemic_hedge",
+      "note": "Approximation hedge ('something closer to')"
+    },
+    {
+      "scene": "ai_08.md",
+      "paragraph_index": 4,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('name the discomfort', 'unpacking generational complicity', 'capacity')"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 1,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Concrete scent/taste + abstract noun ('tasted of diesel soot and unspoken forgiveness', 'smelled of crushed thyme and old sorrow')"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical stock physical reactions ('a shiver ran down his spine', 'breath caught in his throat')"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 3,
+      "tell_type": "tricolon",
+      "note": "Long verb-phrase triad + short 3-noun tricolon ('Smoke, frost, and ash')"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene philosophical summary gloss"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 5,
+      "tell_type": "tricolon",
+      "note": "Closing 3-adjective tricolon"
+    },
+    {
+      "scene": "ai_09.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade / atmospheric wrap closer"
+    },
+    {
+      "scene": "ai_10.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Non-regex LLM subtext explanation ('unnamed truce settled... their shared history hanging...')"
+    },
+    {
+      "scene": "ai_10.md",
+      "paragraph_index": 2,
+      "tell_type": "negation_pivot",
+      "note": "Triple negation pivot ('— not to..., just to...', 'Not reluctance. Habit.', 'It wasn't... — it was...')"
+    },
+    {
+      "scene": "ai_10.md",
+      "paragraph_index": 3,
+      "tell_type": "epistemic_hedge",
+      "note": "Stacked LLM narrator qualifiers ('the kind of morning that', 'I want to be careful about')"
+    },
+    {
+      "scene": "ai_10.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Triple parallel absolute/participial body beats"
+    },
+    {
+      "scene": "ai_10.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Double canonical tidy epiphany ('Everything had changed', 'it was only the beginning')"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 1,
+      "tell_type": "something_shifted",
+      "note": "Canonical 'something shifted between them'"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'a quiet understanding passed between' variant"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 2,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('triggered', 'hypervigilance', 'capacity', 'hold space')"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 3,
+      "tell_type": "negation_pivot",
+      "note": "Binary symmetry ('not because... but because') + dash antithesis ('It wasn't caution... — it was penance')"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "Action tricolon + 3-noun tricolon"
+    },
+    {
+      "scene": "ai_11.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Aphoristic closing moral on scene end"
+    },
+    {
+      "scene": "ai_12.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Base puffery + Kobak terms ('poignant reminder', 'intricate dance', 'meticulous', 'underscored')"
+    },
+    {
+      "scene": "ai_12.md",
+      "paragraph_index": 2,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Fractional body micro-beats ('fraction of an inch', 'almost imperceptibly')"
+    },
+    {
+      "scene": "ai_12.md",
+      "paragraph_index": 3,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Synesthesia clichés ('smelled of cedar pulp and quiet defiance', 'tasted of chicory and unfinished arguments')"
+    },
+    {
+      "scene": "ai_12.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene aphoristic craft metaphor gloss"
+    },
+    {
+      "scene": "ai_12.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade-out dawn closer"
+    },
+    {
+      "scene": "ai_13.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'weight of the silence' + 'hung heavy in the air'"
+    },
+    {
+      "scene": "ai_13.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Clustered physical clichés ('blood running cold', 'lump formed in his throat', 'wave of dread washed over')"
+    },
+    {
+      "scene": "ai_13.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Anachronistic therapy-speak ('dysregulated', 'catastrophizing', 'healing journey')"
+    },
+    {
+      "scene": "ai_13.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Stacked '-ing' clause openers + triple participial body tails"
+    },
+    {
+      "scene": "ai_13.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'And in that moment, she realized' + 'whatever came next, she was ready'"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 1,
+      "tell_type": "something_shifted",
+      "note": "Variant 'something quiet shifted between them'"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Subtle narrator explanation of unstated truce"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 2,
+      "tell_type": "negation_pivot",
+      "note": "Triple negation pivot ('— not with..., just with...', 'Not showmanship. Work.', 'It wasn't pride... — it was debt')"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 3,
+      "tell_type": "epistemic_hedge",
+      "note": "Triple LLM hedge ('something close to', 'the kind of patience that', 'I want to be plain about')"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "3-verb action triad + 3-noun sensory triad + Kobak verb 'lingered'"
+    },
+    {
+      "scene": "ai_14.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade-out headlights closer"
+    },
+    {
+      "scene": "ai_15.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Fractional body micro-beats ('fraction of a degree', 'scarcely a millimeter', 'half a notch')"
+    },
+    {
+      "scene": "ai_15.md",
+      "paragraph_index": 2,
+      "tell_type": "kobak_vocabulary",
+      "note": "Puffery + Kobak terms ('rich tapestry', 'seamless', 'resonated')"
+    },
+    {
+      "scene": "ai_15.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene aphoristic metaphor gloss"
+    },
+    {
+      "scene": "ai_15.md",
+      "paragraph_index": 4,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical 'pulse quickening' physical tell"
+    },
+    {
+      "scene": "ai_15.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'Nothing would ever be the same' + 'answer enough' epiphany wrap"
+    },
+    {
+      "scene": "ai_16.md",
+      "paragraph_index": 1,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Synesthesia clichés ('smelled of turpentine and old heartbreak', 'tasted faintly of alum and unspoken compromise')"
+    },
+    {
+      "scene": "ai_16.md",
+      "paragraph_index": 2,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Anachronistic modern therapy-speak ('feel unseen', 'checking in around my process', 'hold space', 'boundary')"
+    },
+    {
+      "scene": "ai_16.md",
+      "paragraph_index": 3,
+      "tell_type": "negation_pivot",
+      "note": "Soft dash-negation ('— not to..., merely to...') + 'Less a X than a Y' contrast"
+    },
+    {
+      "scene": "ai_16.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Triple participial body tails + stacked '-ing' clause openers"
+    },
+    {
+      "scene": "ai_16.md",
+      "paragraph_index": 6,
+      "tell_type": "mic_drop_closer",
+      "note": "Short standalone binary mic-drop closer"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 1,
+      "tell_type": "something_shifted",
+      "note": "Canonical 'Something shifted between them'"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'air crackling with' + 'quiet understanding'"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical 'pulse quickened' + 'wave of guilt washed over him'"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Mid-scene aphoristic summary gloss"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "3-verb action triad + 3-adjective tricolon ('Calm, deliberate, and unhurried')"
+    },
+    {
+      "scene": "ai_17.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade-out into gathering dusk"
+    },
+    {
+      "scene": "ai_18.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/PNAS markers ('visceral', 'multifaceted', 'intricate', 'constituted')"
+    },
+    {
+      "scene": "ai_18.md",
+      "paragraph_index": 2,
+      "tell_type": "negation_pivot",
+      "note": "Soft dash-negation ('— not a flaw..., just the mark...') + dash antithesis ('It wasn't ruin... — it was character')"
+    },
+    {
+      "scene": "ai_18.md",
+      "paragraph_index": 3,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "2025-26 fractional body micro-beats ('fraction of an inch', 'almost imperceptibly', 'half a breath')"
+    },
+    {
+      "scene": "ai_18.md",
+      "paragraph_index": 4,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('validate the vulnerability', 'holding space', 'perfectionism hijack our joy')"
+    },
+    {
+      "scene": "ai_18.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Subtle literary-LLM aphoristic epiphany close"
+    },
+    {
+      "scene": "ai_19.md",
+      "paragraph_index": 1,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Synesthesia clichés ('smelled of ozone and unspoken apologies', 'tasted of burnt tin and old resentment')"
+    },
+    {
+      "scene": "ai_19.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical 'let out a breath...' + purple 'Steely resolve... features'"
+    },
+    {
+      "scene": "ai_19.md",
+      "paragraph_index": 3,
+      "tell_type": "epistemic_hedge",
+      "note": "Stacked LLM qualifiers ('something closer to', 'the kind of pact that', 'I want to be exact about')"
+    },
+    {
+      "scene": "ai_19.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Stacked '-ing' clause openers + triple participial body tails"
+    },
+    {
+      "scene": "ai_19.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic vehicle exit into the dark closer"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 1,
+      "tell_type": "something_shifted",
+      "note": "Subtle 2025-26 paraphrase ('something unnamed rearranged itself')"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Explicit narrator gloss of unfinished October arguments"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 2,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('hold space for your grief process', 'honoring my own boundary')"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 3,
+      "tell_type": "tricolon",
+      "note": "Three stacked 3-beat tricolons in one paragraph"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 4,
+      "tell_type": "negation_pivot",
+      "note": "Dash antithesis ('It wasn't harmony... — it was endurance') + soft dash-negation ('— not as a truce, simply...')"
+    },
+    {
+      "scene": "ai_20.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'in that moment... knew that nothing would ever be the same' + 'somehow that was enough'"
+    }
+  ]
+}

@@ -24,7 +24,14 @@ from typing import Any
 
 from .cliche_detector import detect_chapter_ending_smells, detect_cliches_and_silly
 from .grammar_craft import detect_grammar_and_craft
-from .nlp_utils import estimate_dialogue_ratio, lemma, split_sentences, dialogue_spans, inside_spans
+from .nlp_utils import (
+    dialogue_spans,
+    estimate_dialogue_ratio,
+    inside_spans,
+    lemma,
+    split_sentence_spans,
+    split_sentences,
+)
 from .parser import Chapter, Manuscript, Paragraph, Scene
 from .profiles import LoadedProfile
 
@@ -174,6 +181,144 @@ _CLOSED_CLASS_OPENERS = {
     "i", "he", "she", "they", "we", "you", "it", "the", "a", "an", "his", "her", "my", "their",
     "our", "your", "its", "this", "that", "there", "then", "and", "but",
 }
+_PERSONAL_SUBJECT_OPENERS = {"i", "he", "she", "they", "we", "you", "it"}
+
+_SUBORDINATOR_SPLIT_RE = re.compile(
+    r"\b(?:when|whenever|while|if|unless|until|before|after|since|though|although|because|"
+    r"where|wherever|what|whatever|who|whoever|whom|whose|which|that)\b",
+    re.IGNORECASE,
+)
+_LEADING_SUBORDINATOR_RE = re.compile(
+    r"^[\"'“‘(—–\s]*(?:when|whenever|while|if|unless|until|before|after|since|though|although|"
+    r"because|where|wherever|as\s+if|as\s+though|even\s+when|even\s+if|even\s+though)\b",
+    re.IGNORECASE,
+)
+_FINITE_AUX_OR_VERB_RE = re.compile(
+    r"\b(?:am|is|are|was|were|has|have|had|do|does|did|can|could|will|would|shall|should|may|might|must|"
+    r"went|goes|came|comes|saw|sees|knew|knows|took|takes|gave|gives|made|makes|said|says|told|tells|"
+    r"thought|thinks|felt|feels|left|leaves|sat|sits|stood|stands|ran|runs|walked|walks|looked|looks|"
+    r"turned|turns|opened|opens|closed|closes|kept|keeps|held|holds|found|finds|brought|brings|began|begins|"
+    r"fell|falls|rose|rises|spoke|speaks|wrote|writes|heard|hears|meant|means|met|meets|paid|pays|"
+    r"lost|loses|won|wins|built|builds|spent|spends|sent|sends|lent|lends|slept|sleeps|wept|weeps|"
+    r"broke|breaks|woke|wakes|chose|chooses|froze|freezes|drove|drives|rode|rides|wore|wears|tore|tears|"
+    r"threw|throws|grew|grows|blew|blows|drew|draws|flew|flies|drank|drinks|sank|sinks|rang|rings|"
+    r"sang|sings|swam|swims|lay|lies|led|leads|fed|fled|bled|shot|caught|taught|bought|fought|sought|"
+    r"struck|hung|clung|swung|dug|put|puts|set|sets|let|lets|cut|cuts|hit|hits|shut|shuts|"
+    r"pulled|pulls|pushed|pushes|reached|reaches|stepped|steps|stopped|stops|started|starts|"
+    r"waited|waits|watched|watches|moved|moves|dropped|drops|locked|locks|unlocked|unlocks|"
+    r"knocked|knocks|nodded|nods|shook|shakes|stared|stares|glanced|glances|poured|pours|pocketed|pockets)\b"
+    r"|\b(?:i|you|he|she|it|we|they|that|there|here|what|who)['’](?:m|re|ve|ll|d|s)\b"
+    r"|\b[a-z]+n['’]t\b",
+    re.IGNORECASE,
+)
+_NON_VERB_PREV_TOKENS = {
+    "a", "an", "the", "my", "his", "her", "their", "our", "your", "its", "this", "that", "these", "those",
+    "no", "not", "every", "each", "some", "any", "all", "both", "many", "few", "more", "most",
+    "in", "on", "at", "by", "for", "from", "with", "without", "of", "to", "into", "onto", "under", "over",
+    "through", "across", "along", "around", "behind", "beside", "between", "beyond", "after", "before",
+    "and", "or", "very", "too", "so", "quite", "rather", "half",
+}
+_ED_NON_VERBS = {
+    "red", "bed", "shed", "sled", "wed", "hundred", "wicked", "naked", "sacred", "beloved",
+    "ragged", "rugged", "crooked", "jagged", "wretched",
+}
+_DET_SING_NOUN_3SG_RE = re.compile(
+    r"\b(?:the|a|an|this|that|his|her|my|their|our|your|its)\s+[a-z]{3,}(?<!s)\s+([a-z]{4,}s)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_matrix_finite_verb(clause: str) -> bool:
+    if not clause.strip():
+        return False
+    if _FINITE_AUX_OR_VERB_RE.search(clause):
+        return True
+    for m3 in _DET_SING_NOUN_3SG_RE.finditer(clause):
+        v = m3.group(1).lower()
+        if not v.endswith(("ss", "us", "is", "os")) and v not in STOPWORDS:
+            return True
+    toks = WORD_RE.findall(clause.lower())
+    for idx, tok in enumerate(toks):
+        if idx > 0 and tok.endswith("ed") and len(tok) >= 4 and tok not in _ED_NON_VERBS:
+            if toks[idx - 1] not in _NON_VERB_PREV_TOKENS:
+                return True
+    return False
+
+
+_NOT_QUANTIFIED_SUBJ_RE = re.compile(
+    r"^[\"'“‘(\s]*not\s+(?:all|every|everyone|everything|everybody|many|much|one|a\s+single)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_anaphoric_fragment(sent: str) -> bool:
+    """True when `sent` is a short verbless or subordinate-only syntactic fragment."""
+    words = sent.split()
+    if not words or len(words) > 14:
+        return False
+    # In English syntax, 'Not <phrase>.' cannot form an uninverted declarative main clause
+    # (*"Not the door opened"), except with quantified subjects ("Not every clerk agreed")
+    # or auxiliary inversion ("Not once did he look"). Short 'Not ...' clauses are fragments/anaphora.
+    if re.match(r"^[\"'“‘(\s]*not\b", sent, re.IGNORECASE) and not _NOT_QUANTIFIED_SUBJ_RE.match(sent):
+        return True
+    if _LEADING_SUBORDINATOR_RE.match(sent):
+        if "," not in sent:
+            return True
+        after_comma = sent.split(",", 1)[1]
+        return not _has_matrix_finite_verb(after_comma)
+    matrix = _SUBORDINATOR_SPLIT_RE.split(sent, maxsplit=1)[0]
+    return not _has_matrix_finite_verb(matrix)
+
+
+_ANAPHORA_QUANT_NEG_OPENERS = {
+    "not", "no", "never", "nothing", "nobody", "none", "neither", "nowhere", "every", "each",
+}
+
+
+def _detect_anaphora_runs(
+    sent_spans: list[tuple[int, int, str]],
+    sent_openers: list[str],
+) -> list[tuple[int, int, str]]:
+    """Recognise contiguous runs of short fragments/parallel beats sharing an opener ('Not once. Not in a temper...').
+
+    Excludes personal-pronoun narrative marches ('I went in. I sat down...') and full independent
+    clauses ('Suddenly the door opened. Suddenly he was there.').
+    """
+    if len(sent_spans) != len(sent_openers) or len(sent_spans) < 2:
+        return []
+    runs: list[tuple[int, int, str]] = []
+    start = 0
+    for i in range(1, len(sent_openers) + 1):
+        if i < len(sent_openers) and sent_openers[i] and sent_openers[i] == sent_openers[i - 1]:
+            continue
+        run_len = i - start
+        word = sent_openers[start]
+        base = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", word)
+        if (
+            word
+            and run_len >= 2
+            and word not in _PERSONAL_SUBJECT_OPENERS
+            and base not in _PERSONAL_SUBJECT_OPENERS
+        ):
+            run_sents = [sent_spans[k][2] for k in range(start, i)]
+            wcs = [len(s.split()) for s in run_sents]
+            mean_wc = sum(wcs) / run_len
+            frags = sum(1 for s in run_sents if _is_anaphoric_fragment(s))
+            needed_frags = 2 if run_len == 2 else math.ceil(run_len * 0.6)
+            second_words = {
+                toks[1].lower()
+                for s in run_sents
+                for toks in [WORD_RE.findall(s)]
+                if len(toks) >= 2
+            }
+            shared_two_word_frame = run_len >= 3 and len(second_words) == 1 and max(wcs) <= 12 and mean_wc <= 9.0
+            terse_neg_quant_triad = (
+                run_len >= 3 and word in _ANAPHORA_QUANT_NEG_OPENERS and max(wcs) <= 10 and mean_wc <= 7.5
+            )
+            if (max(wcs) <= 14 and mean_wc <= 10.0 and frags >= needed_frags) or shared_two_word_frame or terse_neg_quant_triad:
+                runs.append((start, i, word))
+        start = i
+    return runs
 
 
 def apply_tiers(findings: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
@@ -262,51 +407,109 @@ def analyze_paragraph(
             occupied.append((start, end))
 
     findings = apply_tiers(findings, text)
+
+    # 3. Algorithmic local signals (narration only, recognising deliberate fragment-anaphora runs first)
+    speech_spans = dialogue_spans(text)
+    structural_notes: list[dict[str, Any]] = []
+    sent_spans = split_sentence_spans(text)
+    sentences = [s for _, _, s in sent_spans]
+    sent_openers: list[str] = []
+    for s_start, _s_end, s in sent_spans:
+        m_op = re.match(r'^["“‘\']?\s*([A-Za-z][A-Za-z\'’-]*)', s)
+        if m_op and not (speech_spans and inside_spans(s_start + m_op.start(1), s_start + m_op.end(1), speech_spans)):
+            sent_openers.append(m_op.group(1).lower())
+        else:
+            sent_openers.append("")
+    openers = [w for w in sent_openers if w]
+
+    anaphora_runs = _detect_anaphora_runs(sent_spans, sent_openers)
+    anaphora_ranges = {(s, e) for s, e, _ in anaphora_runs}
+    anaphora_char_spans = [(sent_spans[s][0], sent_spans[e - 1][1]) for s, e, _ in anaphora_runs]
+    if anaphora_char_spans:
+        # An anaphoric 'Not once. Not in a temper...' run is rhetorical anaphora, not a binary 'Not X. Y.' tic.
+        # Note: fiction_staccato_negation's regex includes the preceding sentence's `[.!?]\s+`, so check span overlap.
+        findings = [
+            f for f in findings
+            if not (
+                f["rule_id"] == "fiction_staccato_negation"
+                and any(f["start"] < ce and f["end"] > cs for cs, ce in anaphora_char_spans)
+            )
+        ]
+
     corpus_hits = sum(1 for f in findings if f["rule_id"] == "kobak_corpus")
     findings.sort(key=lambda f: f["start"])
 
-    # 3. Algorithmic local signals
-    structural_notes: list[dict[str, Any]] = []
-    sentences = split_sentences(text)
     sent_lengths = [len(s.split()) for s in sentences if s.split()]
+    # For burstiness (RHY), coalesce each contiguous fragment-anaphora run into a single rhetorical unit
+    # so deliberate short parallel fragments are not misflagged as monotone sentence rhythm.
+    if anaphora_runs:
+        rhy_lengths: list[int] = []
+        idx_s = 0
+        run_map = {s: e for s, e, _ in anaphora_runs}
+        while idx_s < len(sentences):
+            if idx_s in run_map:
+                end_s = run_map[idx_s]
+                combined_wc = sum(len(sentences[k].split()) for k in range(idx_s, end_s))
+                if combined_wc:
+                    rhy_lengths.append(combined_wc)
+                idx_s = end_s
+            else:
+                wc_s = len(sentences[idx_s].split())
+                if wc_s:
+                    rhy_lengths.append(wc_s)
+                idx_s += 1
+    else:
+        rhy_lengths = sent_lengths
 
     # Burstiness (flat rhythm)
     burst_min = float(profile.thresholds.get("burstiness_std_dev_min", 3.8))
-    sent_std = round(_std_dev(sent_lengths), 2) if len(sent_lengths) >= 5 else None
+    sent_std = round(_std_dev(rhy_lengths), 2) if len(rhy_lengths) >= 5 else None
     if sent_std is not None and sent_std < burst_min:
         structural_notes.append({
             "code": "RHY",
             "severity": "soft",
-            "label": f"Flat rhythm (σ={sent_std}, {len(sent_lengths)} sentences)",
+            "label": f"Flat rhythm (σ={sent_std}, {len(rhy_lengths)} sentences)",
             "detail": "Sentence lengths in this paragraph sit in a narrow band; vary short punches with longer turns.",
         })
 
-    # Repeated sentence openers (2+ consecutive sentences starting with same word, or 3+ in one paragraph)
-    openers = []
-    for s in sentences:
-        m = re.match(r'^["“‘\']?\s*([A-Za-z][A-Za-z\'’-]*)', s)
-        if m:
-            openers.append(m.group(1).lower())
-    # Content-word openers repeated in 2+ consecutive sentences, or closed-class openers
-    # (I/He/She/The...) only when 4+ consecutive sentences share them.
+    # Content-word openers repeated in 2+ consecutive sentences (excluding deliberate fragment anaphora),
+    # or closed-class openers (I/He/She/The...) only when 4+ consecutive sentences share them,
+    # or a non-closed-class opener repeated 3+ times non-consecutively across the paragraph.
     repeated_consec: list[str] = []
-    run = 1
-    for i in range(1, len(openers) + 1):
-        if i < len(openers) and openers[i] == openers[i - 1]:
-            run += 1
+    start_idx = 0
+    for i in range(1, len(sent_openers) + 1):
+        if i < len(sent_openers) and sent_openers[i] and sent_openers[i] == sent_openers[i - 1]:
             continue
-        word = openers[i - 1] if openers else ""
-        base = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", word)  # she'd / I'm / it's -> pronoun
-        needed = 4 if (word in _CLOSED_CLASS_OPENERS or base in _CLOSED_CLASS_OPENERS) else 2
-        if run >= needed and word not in repeated_consec:
+        run = i - start_idx
+        word = sent_openers[start_idx] if sent_openers else ""
+        if word and (start_idx, i) not in anaphora_ranges:
+            base = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", word)  # she'd / I'm / it's -> pronoun
+            needed = 4 if (word in _CLOSED_CLASS_OPENERS or base in _CLOSED_CLASS_OPENERS) else 2
+            if run >= needed and word not in repeated_consec:
+                repeated_consec.append(word)
+        start_idx = i
+
+    anaphora_indices = {k for s, e, _ in anaphora_runs for k in range(s, e)}
+    non_anaphora_counts: Counter[str] = Counter(
+        w for idx_w, w in enumerate(sent_openers) if w and idx_w not in anaphora_indices
+    )
+    for word, cnt in non_anaphora_counts.items():
+        base = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", word)
+        if (
+            cnt >= 3
+            and cnt >= math.ceil(len(sentences) * 0.4)
+            and word not in _CLOSED_CLASS_OPENERS
+            and base not in _CLOSED_CLASS_OPENERS
+            and word not in repeated_consec
+        ):
             repeated_consec.append(word)
-        run = 1
+
     if repeated_consec:
         structural_notes.append({
             "code": "RPT",
             "severity": "soft",
             "label": f"Repeated opener ({', '.join(repeated_consec[:3])})",
-            "detail": "Consecutive sentences open with the same word.",
+            "detail": "Consecutive or clustered sentences open with the same word.",
         })
 
     # Participial sentence openers ("Walking down...", "Realizing that...") clustered
@@ -319,8 +522,11 @@ def analyze_paragraph(
             "detail": "Multiple sentences open with '-ing' participial clauses — a common AI cadence.",
         })
 
-    # Em-dash burst in a single paragraph
-    em_dashes = len(EM_DASH_RE.findall(text))
+    # Em-dash burst in a single paragraph (narration only)
+    em_dashes = sum(
+        1 for m in EM_DASH_RE.finditer(text)
+        if not (speech_spans and inside_spans(m.start(), m.end(), speech_spans))
+    )
     if em_dashes >= 3 and (em_dashes / max(para.word_count, 1) * 1000) >= 25:
         structural_notes.append({
             "code": "DSH",
@@ -329,8 +535,11 @@ def analyze_paragraph(
             "detail": "Heavy em-dash concentration in one paragraph.",
         })
 
-    # Tricolon / rule-of-three count
-    tricolons = [m.group(0) for m in TRICOLON_RE.finditer(text)]
+    # Tricolon / rule-of-three count (narration only)
+    tricolons = [
+        m.group(0) for m in TRICOLON_RE.finditer(text)
+        if not (speech_spans and inside_spans(m.start(), m.end(), speech_spans))
+    ]
     if len(tricolons) >= 2:
         structural_notes.append({
             "code": "TRI",
@@ -843,6 +1052,61 @@ def analyze_manuscript(
                     chapter_flagged = True
         if chapter_flagged:
             chapters_with_closer_flags += 1
+
+    # Scene-wide repeated-opener tic: anaphora exempts a local rhetorical run inside one paragraph,
+    # but if the same non-closed-class opener recurs across 3+ paragraphs of a scene (either via
+    # repeated anaphora devices or repeated paragraph openers), surface RPT on those paragraphs.
+    for ch in manuscript.chapters:
+        for sc in ch.scenes:
+            anaphora_by_word: dict[str, list[str]] = defaultdict(list)
+            first_opener_by_word: dict[str, list[str]] = defaultdict(list)
+            non_diag_paras = 0
+            for p in sc.paragraphs:
+                sp = split_sentence_spans(p.text)
+                s_ops = []
+                for _, _, s_txt in sp:
+                    m_op = re.match(r'^["“‘\']?\s*([A-Za-z][A-Za-z\'’-]*)', s_txt)
+                    s_ops.append(m_op.group(1).lower() if m_op else "")
+                for _, _, a_word in _detect_anaphora_runs(sp, s_ops):
+                    if p.id not in anaphora_by_word[a_word]:
+                        anaphora_by_word[a_word].append(p.id)
+                if not p.is_dialogue_heavy:
+                    non_diag_paras += 1
+                    first_w = next((w for w in s_ops if w), "")
+                    if first_w:
+                        base_w = re.sub(r"['’](?:d|s|m|ll|re|ve)$", "", first_w)
+                        if first_w not in _CLOSED_CLASS_OPENERS and base_w not in _CLOSED_CLASS_OPENERS:
+                            first_opener_by_word[first_w].append(p.id)
+
+            scene_tic_pids: dict[str, list[str]] = defaultdict(list)
+            for w, pids in anaphora_by_word.items():
+                if len(pids) >= 3:
+                    for pid in pids:
+                        scene_tic_pids[pid].append(w)
+            for w, pids in first_opener_by_word.items():
+                if len(pids) >= 4 or (len(pids) >= 3 and len(pids) >= math.ceil(max(non_diag_paras, 1) * 0.4)):
+                    for pid in pids:
+                        if w not in scene_tic_pids[pid]:
+                            scene_tic_pids[pid].append(w)
+
+            for pid, tic_words in scene_tic_pids.items():
+                pr = para_results.get(pid)
+                if not pr or any(n["code"] == "RPT" for n in pr["structural_notes"]):
+                    continue
+                if len(pr["structural_notes"]) < 3:
+                    pr["priority_score"] = min(100, pr["priority_score"] + 4)
+                pr["structural_notes"].append({
+                    "code": "RPT",
+                    "severity": "soft",
+                    "label": f"Repeated opener across scene ({', '.join(tic_words[:3])})",
+                    "detail": "The same opener recurs across multiple paragraphs in this scene.",
+                })
+                shapes = (
+                    {f["rule_id"] for f in pr["findings"] if f["tier"] == "shape"}
+                    | {n["code"] for n in pr["structural_notes"]}
+                )
+                pr["shape_signal_count"] = len(shapes)
+                pr["is_candidate"] = pr["has_defect"] or len(shapes) >= 3
 
     # Aggregate scene & chapter metrics
     burst_min = float(profile.thresholds.get("burstiness_std_dev_min", 3.8))

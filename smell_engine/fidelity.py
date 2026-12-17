@@ -200,15 +200,31 @@ def _proper_nouns(text: str, known: set[str] | None = None, liberal: bool = Fals
     return names
 
 
+_NUMBER_UNITS = {"year", "years", "old", "day", "days", "hour", "hours", "minute", "minutes", "week",
+                 "weeks", "month", "months", "mile", "miles", "foot", "feet", "inch", "inches", "pound",
+                 "pounds", "percent", "odd", "storey", "story", "room", "quarter", "quarters", "half"}
+
+
+def _hyphen_number(w: str) -> bool:
+    parts = w.split("-")
+    is_num = [p in SPELLED_NUMBERS or (p in _ORDINALS and p not in {"zero"}) or p.isdigit() for p in parts]
+    if all(is_num):
+        return True
+    return is_num[0] and parts[0] not in {"first", "second"} and all(
+        ok or p in _NUMBER_UNITS for p, ok in zip(parts[1:], is_num[1:]))
+
+
 def _numbers(text: str) -> set[str]:
     nums = set(re.findall(r"\b\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th)?\b", text))
     for w in _WORD_RE.findall(text.lower()):
         if w in SPELLED_NUMBERS or w in _ORDINALS or w in _FREQUENCY_WORDS:
             nums.add(w)
+        elif "-" in w and _hyphen_number(w):
+            nums.add(w)  # "sixty-two", "thirty-first", "ten-year-old" (not "second-hand", "first-rate")
     # "once" is a count only in "read it once"; not "at once", "once more/again", "for once",
     # "once upon", or a clause-opening "Once she left".
     if "once" in nums and not re.search(
-            r"(?<!\bat )(?<!\bfor )(?<![.!?;:]\s)(?<!^)\bonce\b(?!\s+(?:more|again|upon|and for all))",
+            r"(?<!\bat )(?<!\bfor )(?<!\bnever )(?<!\bnot )(?<![.!?;:]\s)(?<!^)\bonce\b(?!\s+(?:more|again|upon|and for all))",
             text, re.IGNORECASE):
         nums.discard("once")
     nlp = _nlp()
@@ -353,6 +369,10 @@ def _negated_verbs(text: str) -> list[tuple[str, bool]]:
         if t.pos_ not in {"VERB", "AUX"} or t.dep_ in {"aux", "auxpass"}:
             continue  # main verbs and copulas ("was not afraid"), not helper auxiliaries
         neg = any(c.dep_ == "neg" or c.text.lower() in _NEG_ADVERBS for c in t.children)
+        # "never once missed": the parser may hang "never" off "once"
+        neg = neg or any(c.dep_ == "advmod" and c.text.lower() in {"once", "ever", "even"}
+                         and any(g.dep_ == "neg" or g.text.lower() in _NEG_ADVERBS for g in c.children)
+                         for c in t.children)
         neg = neg or any(c.dep_ in {"dobj", "attr", "nsubj"} and any(g.dep_ == "det" and g.text.lower() == "no"
                                                                     for g in c.children)
                          for c in t.children)
@@ -418,18 +438,32 @@ def _parse_polarity_changes(a_text: str, b_text: str) -> list[str]:
     # Marcus" -> "was afraid of Marcus"); a trim that drops a negated clause has low overlap.
     ca = {lemma(w) for w in _WORD_RE.findall(a_text.lower())} - _FUNCTION_WORDS - {"not", "never", "no"}
     cb = {lemma(w) for w in _WORD_RE.findall(b_text.lower())} - _FUNCTION_WORDS - {"not", "never", "no"}
-    if ca and cb and len(_NEGATOR_RE.findall(a_text)) != len(_NEGATOR_RE.findall(b_text)):
+    b_verbs = {v for v, _ in _negated_verbs(b_text)}
+    neg_cut = [v for v, ns in na.items() if any(ns)]
+    trimmed_with_clause = bool(neg_cut) and cb <= ca and all(v not in b_verbs for v in neg_cut)
+    if ca and cb and not trimmed_with_clause and len(_NEGATOR_RE.findall(a_text)) != len(_NEGATOR_RE.findall(b_text)):
         if len(ca & cb) / max(len(ca), len(cb)) >= 0.6:
             return ["negation count changed with the same content"]
     a_neg = [v for v, ns in na.items() if any(ns) and v not in nb]
     b_has_neg = any(any(ns) for ns in nb.values()) or bool(_NEGATOR_RE.search(b_text))
     wa, wb = len(_WORD_RE.findall(a_text)), len(_WORD_RE.findall(b_text))
-    if a_neg and not b_has_neg and wa and wb / wa >= 0.6:
+    if a_neg and not b_has_neg and not trimmed_with_clause and wa and wb / wa >= 0.6:
         return [f"{a_neg[0]} (negation dropped in a paraphrase)"]
     return []
 
 
-_NEGATOR_RE = re.compile(r"\b(?:not|never|no|nobody|nothing|none|neither|nor|nowhere)\b|n['’]t\b", re.IGNORECASE)
+_NEGATOR_RE = re.compile(r"\b(?:not|never|no|nobody|nothing|none|neither|nor|nowhere|hardly|barely|scarcely)\b"
+                         r"|n['’]t\b|\btoo\s+(?!(?:and|but|or|much|many|few|little|well|long|soon|late|early)\b)[a-z]+(?:\s+[a-z]+ed)?\s+to\s+[a-z]+"
+                         r"|\banything\s+but\b"
+                         r"|\bfar\s+from\s+(?!(?:the|a|an|his|her|their|my|our|its|your|this|that|home|here|there|it|him|them|me|us)\b)",
+                         re.IGNORECASE)
+# Fixed phrases whose internal negation is not a claim: replacing the whole idiom is not a flip.
+_NEGATION_IDIOMS = (
+    "without missing a beat", "without a second thought", "without a word", "couldn't help but",
+    "could not help but", "can't help but", "no doubt", "not only", "not least", "never mind",
+    "no wonder", "nothing short of", "no sooner", "not to mention", "not for nothing",
+)
+_IDIOM_GLUE = {"not", "never", "no", "without", "n't", "a", "an", "the", "but", "to", "of", "for"}
 _SUBJ_PRONOUNS = {"he", "she", "they"}
 
 
@@ -458,6 +492,22 @@ def _changed_sides(original: str, proposed: str) -> tuple[str, str]:
     return " ".join(sa), " ".join(sb)
 
 
+def _litotes_resolved(a_text: str, b_text: str) -> bool:
+    """"not displeased" -> "pleased": a negator and a negating prefix dropped together cancel."""
+    prefixed = _prefix_negation_flips(a_text, b_text)
+    if not prefixed:
+        return False
+    na, nb = len(_NEGATOR_RE.findall(a_text)), len(_NEGATOR_RE.findall(b_text))
+    ta = {w.lower() for w in _WORD_RE.findall(a_text)}
+    more, side, side_text = ((na - nb, ta, a_text) if na > nb
+                             else (nb - na, {w.lower() for w in _WORD_RE.findall(b_text)}, b_text))
+    # The negator must govern the prefixed word itself ("not displeased", "never quite unkind"):
+    # an unrelated "did not leave ... unhappy" -> "left ... happy" is two flips, not one litotes.
+    return more == len(prefixed) and all(
+        w in side and re.search(rf"(?:\bnot|\bnever|n['’]t)\s+(?:[a-z]+ly\s+)?{re.escape(w)}\b", side_text, re.IGNORECASE)
+        for w in prefixed)
+
+
 def _polarity_changes(original: str, proposed: str, flagged_phrases: list[str] | None = None) -> list[str]:
     """Sentences whose negation count changed in a replacement (or a new sentence that negates).
 
@@ -467,6 +517,16 @@ def _polarity_changes(original: str, proposed: str, flagged_phrases: list[str] |
 
     if _nlp() is not None:
         a_side, b_side = _changed_sides(original, proposed)
+        # An idiom replaced wholesale ("without missing a beat" -> "at once") is not a flip; one
+        # whose content word survives ("missed a beat") is checked as a claim.
+        b_lem = {lemma(w) for w in _WORD_RE.findall(b_side.lower().replace("’", "'"))}
+        for idiom in _NEGATION_IDIOMS:
+            keys = {lemma(w) for w in _WORD_RE.findall(idiom)} - _IDIOM_GLUE
+            if not keys & b_lem:  # "not only" -> "only" keeps "only": checked as a claim
+                pat = re.escape(idiom).replace("'", "['’]")
+                a_side = re.sub(rf"(?<!\w){pat}(?!\w)", " ", a_side, flags=re.IGNORECASE)
+        if _litotes_resolved(a_side, b_side):
+            return []
         kept_flips = _kept_verb_flips(a_side, b_side)
         if kept_flips:
             return kept_flips  # even inside a flagged cliché: "without missing a beat" -> "missed a beat"
@@ -492,6 +552,261 @@ def _polarity_changes(original: str, proposed: str, flagged_phrases: list[str] |
             if tag == "insert" or overlap >= 0.6:
                 out.append((b[j1:j2] or [""])[0][:60])
     return out
+
+
+# Closed-class words that carry truth conditions without being names, numbers or negators: the
+# hedge of a near-miss, modality, quantity, temporal order, cause/condition, and how certain the
+# narrator is. Swapping one ("almost mailed" -> "mailed", "must" -> "might", "before" -> "after",
+# "knew" -> "suspected") changes what happened while every content word stays.
+_OPERATOR_WORDS = {
+    "almost": "near-miss", "nearly": "near-miss", "practically": "near-miss",
+    "must": "necessity", "might": "possibility", "may": "possibility", "could": "possibility",
+    "can": "ability", "should": "obligation", "ought": "obligation", "will": "future", "shall": "future",
+    "all": "all", "every": "all", "each": "all", "everyone": "all", "everybody": "all", "everything": "all",
+    "most": "most", "many": "many", "several": "many", "numerous": "many", "some": "some",
+    "before": "before", "after": "after", "until": "until", "till": "until", "since": "since",
+    "because": "cause", "although": "concession", "though": "concession", "despite": "concession",
+    "unless": "unless", "if": "condition",
+    "always": "always", "usually": "often", "often": "often", "frequently": "often", "generally": "often",
+    "sometimes": "sometimes", "occasionally": "sometimes", "only": "only",
+}
+# Coordinators that can restate a subordinator's relation ("because it rained" -> "it rained, so"):
+# they cancel a matching subordinator lost or gained, and never count on their own.
+_COORDINATORS = {"so": "cause", "therefore": "cause", "thus": "cause", "hence": "cause",
+                 "but": "concession", "yet": "concession", "then": "after", "afterwards": "after",
+                 "afterward": "after", "since": "cause"}
+_EPISTEMIC_GROUPS = {
+    "knowledge": {"know", "realize", "realise", "discover", "learn", "notice", "understand", "prove",
+                  "confirm", "establish", "remember", "recognize", "recognise", "see", "find"},
+    "belief": {"think", "believe", "suspect", "guess", "assume", "suppose", "imagine", "feel", "sense",
+               "expect", "figure", "reckon", "doubt", "fear", "hope", "wonder", "pretend", "wish"},
+    "report": {"say", "claim", "insist", "allege", "tell", "argue", "swear", "admit", "whisper", "murmur",
+               "mutter", "shout", "reply", "answer", "add", "explain", "announce", "write"},
+}
+_PERCEPTION = {"see", "hear", "feel", "smell", "taste", "sense", "make", "tell"}  # "could see" is a filter
+_OPERATOR_IDIOM_RE = re.compile(
+    r"\b(?:at\s+all|after\s+all|all\s+right|all\s+the\s+same|each\s+other|"
+    r"may\s+be|if\s+only|as\s+if|as\s+though|even\s+if|ever\s+since)\b"
+    r"|(?:n['’]t|\bnot)\s+until\b", re.IGNORECASE)
+_HEDGE_RE = re.compile(r"\b(?:maybe|perhaps|probably|possibly|presumably|apparently|seemingly)\b", re.IGNORECASE)
+_TIME_HEADS = {"morning", "noon", "night", "evening", "afternoon", "dawn", "dusk", "midnight", "week",
+               "month", "year", "day", "hour", "minute", "time", "spring", "summer", "autumn", "winter"}
+
+
+def _operators(text: str) -> list[tuple[str, str, str]]:
+    """(operator label, anchor lemma): the anchor is the word the operator bears on (the verb a
+    modal or hedge modifies, the noun a quantifier counts, the verb of a subordinate clause or of a
+    reported complement). Cutting a whole phrase removes its anchor too; dropping or swapping only
+    the operator leaves the anchor standing."""
+    bounds = [(f"at {m.group(1).lower()}", "", "") for m in re.finditer(r"\bat\s+(most|least)\b", text, re.IGNORECASE)]
+    text = re.sub(r"\bat\s+(?:most|least)\b", " ", text, flags=re.IGNORECASE)
+    text = _OPERATOR_IDIOM_RE.sub(" ", text)
+    nlp = _nlp()
+    if nlp is None:
+        return sorted(bounds + [(_OPERATOR_WORDS[w], "", "") for w in _WORD_RE.findall(text.lower()) if w in _OPERATOR_WORDS])
+    ops: list[tuple[str, ...]] = []
+    for t in nlp(text):
+        w = t.text.lower()
+        anchor = _vlemma(t.head) if t.head is not t else _vlemma(t)
+        if w in {"could", "can"} and _vlemma(t.head) in _PERCEPTION:
+            continue  # "could see the harbor" -> "saw the harbor" is a filter-word cut, not modality
+        if w in {"could", "would", "might", "should", "must"} and any(
+                c.text.lower() == "have" and c.dep_ == "aux" for c in t.head.children):
+            ops.append((f"{w} have (unrealised)", anchor))
+            continue
+        if w in {"few", "little"}:
+            prev = t.doc[t.i - 1] if t.i > 0 else None
+            if prev is not None and prev.text.lower() in {"a", "quite"}:
+                ops.append((f"a {w}", anchor))
+            elif w == "few" or prev is None or not (prev.pos_ in {"DET", "PRON"} or prev.dep_ == "poss"):
+                ops.append((f"scarcity: {w}", anchor))  # "few came", "there was little hope" (not "his little sister")
+            continue
+        if w in {"some", "all", "each", "every"} and t.dep_ not in {"det", "predet", "nsubj", "dobj", "pobj", "quantmod", "amod", "nsubjpass"}:
+            continue
+        if w == "only" and t.dep_ not in {"advmod", "amod", "det", "quantmod"}:
+            continue  # "the only one" vs "only nodded"
+        if w in _COORDINATORS and t.dep_ in {"cc", "advmod", "mark", "prep"} and w != "since":
+            ops.append((f"~{_COORDINATORS[w]}", anchor))
+            continue
+        if w in _OPERATOR_WORDS:
+            if t.dep_ == "prep":  # "before the inspector arrived" / "until noon": bears on its object
+                obj = next((c for c in t.children if c.dep_ in {"pobj", "pcomp"}), None)
+                anchor = _vlemma(obj) if obj is not None else anchor
+            ops.append((_OPERATOR_WORDS[w], anchor))
+            continue
+        if t.dep_ == "prep" and w in {"by", "on", "in", "at", "within"}:
+            obj = next((c for c in t.children if c.dep_ == "pobj"), None)
+            if obj is not None and (obj.ent_type_ in {"DATE", "TIME"} or obj.lemma_.lower() in _TIME_HEADS):
+                ops.append((f"{w} (time)", _vlemma(obj)))
+            continue
+        comp = next((c for c in t.children if c.dep_ == "ccomp"), None)
+        if t.pos_ in {"VERB", "AUX"} and comp is not None:
+            lem = _vlemma(t)
+            if lem in _PERCEPTION and not (any(c.dep_ == "mark" and c.text.lower() == "that" for c in comp.children)
+                                           or "Fin" in comp.morph.get("VerbForm")):
+                continue  # "felt the boat lurch", "sensed the room go quiet": a filter word, not a belief
+            group = next((g for g, vs in _EPISTEMIC_GROUPS.items() if lem in vs), None)
+            if group:
+                ops.append((f"{group} ({lem})" if group != "report" else "report", _vlemma(comp), lem))
+    return sorted(bounds + [o if len(o) == 3 else (*o, "") for o in ops])
+
+
+def _content_overlap(a_text: str, b_text: str) -> float:
+    drop = _FUNCTION_WORDS | set(_OPERATOR_WORDS) | {"not", "never", "no", "anything", "but"}
+    ca = {lemma(w) for w in _WORD_RE.findall(a_text.lower())} - drop
+    cb = {lemma(w) for w in _WORD_RE.findall(b_text.lower())} - drop
+    if not ca or not cb:
+        return 0.0
+    return len(ca & cb) / max(len(ca), len(cb))
+
+
+def _operator_shifts(original: str, proposed: str, flagged_phrases: list[str] | None = None) -> list[str]:
+    """Rewritten sentences that keep the same content but change a truth-bearing operator."""
+    from collections import Counter
+
+    # Narration only: a dialogue tag's quote parses as a clausal complement ("..." Julian whispered).
+    a_side, b_side = _changed_sides(_narration(original), _narration(proposed))
+    for ph in sorted({p for p in flagged_phrases or [] if p and p.strip()}, key=len, reverse=True):
+        a_side = re.sub(rf"(?<!\w){re.escape(ph)}(?!\w)", " ", a_side, flags=re.IGNORECASE)
+    if not a_side.strip() or not b_side.strip() or _content_overlap(a_side, b_side) < 0.5:
+        return []
+    nlp = _nlp()
+    verbs_a = {_vlemma(t) for t in nlp(a_side) if t.pos_ in {"VERB", "AUX"}} if nlp is not None else set()
+    verbs_b = {_vlemma(t) for t in nlp(b_side) if t.pos_ in {"VERB", "AUX"}} if nlp is not None else set()
+    # An epistemic verb kept on both sides is not added or lost, however the parser attached its
+    # complement ("thought about what I would say" vs "thought about what I would say, if...").
+    ops_a = [o for o in _operators(a_side) if not (o[2] and o[2] in verbs_b)]
+    ops_b = [o for o in _operators(b_side) if not (o[2] and o[2] in verbs_a)]
+    oa, ob = Counter(o[0] for o in ops_a), Counter(o[0] for o in ops_b)
+    # "since" is temporal or causal; let it match either.
+    for side in (oa, ob):
+        if side.get("since"):
+            side["~cause"] += side["since"]
+            side["~after"] += side["since"]
+    for x, y in ((oa, ob), (ob, oa)):
+        for lbl in list(x):
+            if lbl.startswith("~") or lbl == "since":
+                continue
+            k = min(x[lbl] - y.get(lbl, 0), y.get("~" + lbl, 0))
+            if k > 0:  # restated with a coordinator: "because ..." -> "..., so ..."
+                x[lbl] -= k
+                y["~" + lbl] -= k
+    for side in (oa, ob):
+        for lbl in [k for k in side if k.startswith("~") or k == "since"]:
+            del side[lbl]
+    a_low = b_side.lower()
+    for lbl, anc, _v in ops_a:  # a time phrase the parser lost on the other side but still there
+        if lbl.endswith("(time)") and oa[lbl] > ob.get(lbl, 0) and re.search(
+                rf"\b{lbl.split()[0]}\s+(?:the\s+)?{re.escape(anc)}", a_low):
+            oa[lbl] -= 1
+    # Knowledge verbs assert their complement either way ("I knew she left" ~ "She left"), so adding
+    # or cutting one is not a change; what counts is belief/report appearing or disappearing.
+    lost = sorted(x for x in (oa - ob).elements() if not x.startswith("knowledge"))
+    gained = sorted(x for x in (ob - oa).elements() if not x.startswith("knowledge"))
+    if not gained:
+        # Nothing swapped in: an operator lost along with the phrase it bore on is a cut ("in all
+        # his years", "because the road flooded"); one lost while its anchor stays is a change
+        # ("nearly struck" -> "struck", "could have reported" -> "reported").
+        b_lem = {lemma(w) for w in _WORD_RE.findall(b_side.lower())} | {
+            _vlemma(t) for t in (_nlp()(b_side) if _nlp() is not None else [])}
+        anchors = {}
+        for lbl, anc, _verb in ops_a:
+            anchors.setdefault(lbl, set()).add(anc)
+        lost = [x for x in lost if any(not anc or anc in b_lem for anc in anchors.get(x, {""}))]
+        # A knowledge verb cut on its own leaves the fact asserted ("I knew she left" -> "She left");
+        # a belief verb cut while a hedge stays keeps the doubt ("I think maybe he was right").
+        # The hedge must modify the complement's own verb, not another clause of the sentence.
+        hedge_heads = {_vlemma(t.head) for t in (_nlp()(b_side) if _nlp() else []) if _HEDGE_RE.fullmatch(t.text)}
+        hedged = {anc for lbl, anc, _v in ops_a if lbl.startswith("belief") and anc in hedge_heads}
+        if hedged:
+            lost = [x for x in lost if not (x.startswith("belief") and anchors.get(x, set()) <= hedged)]
+    if not lost and not gained:
+        return []
+    return [f"{', '.join(lost) or '(none)'} -> {', '.join(gained) or '(none)'}"]
+
+
+_PRONOUN_FORMS = {"he", "him", "his", "himself", "she", "her", "hers", "herself", "they", "them", "their",
+                  "theirs", "themselves", "i", "me", "my", "mine", "myself", "we", "us", "our", "ours",
+                  "ourselves", "you", "your", "yours", "yourself", "it", "its", "itself"}
+
+
+def _pronoun_swaps(original: str, proposed: str) -> bool:
+    """A rewritten sentence that keeps its content but trades one pronoun for another ("his
+    passport" -> "her passport", "blamed himself" -> "blamed him")."""
+    from collections import Counter
+
+    a_side, b_side = _changed_sides(original, proposed)
+    pa = Counter(w for w in _WORD_RE.findall(a_side.lower()) if w in _PRONOUN_FORMS)
+    pb = Counter(w for w in _WORD_RE.findall(b_side.lower()) if w in _PRONOUN_FORMS)
+    if not pa or sum(pa.values()) != sum(pb.values()) or pa == pb:
+        return False
+    return _content_overlap(a_side, b_side) >= 0.6
+
+
+def _descriptor_pairs(text: str) -> set[tuple[str, str]]:
+    """(person, descriptor) for appositives and predicate nouns: "Arthur, the retired surgeon," and
+    "Arthur was a surgeon" both give ("arthur", "surgeon")."""
+    nlp = _nlp()
+    if nlp is None:
+        return set()
+    out = set()
+    for t in nlp(text):
+        if t.dep_ == "appos" and t.pos_ in {"NOUN", "NUM", "ADJ"}:
+            who = _participant(t.head)
+            if who and not who.startswith("n:"):
+                out.add((who, lemma(t.text.lower())))
+        if t.dep_ == "attr" and t.pos_ == "NOUN":
+            subj = next((c for c in t.head.children if c.dep_ == "nsubj"), None)
+            who = _participant(subj) if subj is not None else None
+            if who and not who.startswith("n:"):
+                out.add((who, lemma(t.text.lower())))
+    return out
+
+
+def _quote_attribution(text: str, known: set[str]) -> dict[str, frozenset[str]]:
+    """Each quoted line -> who it belongs to: the names/pronouns in its own sentence (its tag), or,
+    for an untagged line, the nearest actor before it (the beat it follows), else after it."""
+    names = {n.lower() for n in _proper_nouns(text, known)}
+    narr = _narration(text)
+    actors = []
+    for m in _WORD_RE.finditer(narr):
+        lw = re.sub(r"['’](?:s|m|ve|d|ll|re)$", "", m.group(0)).lower()
+        if lw in names or lw in _SUBJ_PRONOUNS:
+            actors.append((m.start(), lw))
+    sents = sentence_spans(text)
+    out: dict[str, frozenset[str]] = {}
+    for s, e in dialogue_spans(text):
+        key = " ".join(_WORD_RE.findall(text[s:e].lower()))
+        ss, se = next(((a, b) for a, b, _t in sents if a <= s < b), (s, e))
+        own = frozenset(w for pos, w in actors if ss <= pos < se)
+        if not own:
+            before = [w for pos, w in actors if pos < s]
+            after = [w for pos, w in actors if pos >= e]
+            own = frozenset(before[-1:] or after[:1])
+        out[key] = own
+    return out
+
+
+def _attribution_changed(original: str, proposed: str, known: set[str]) -> bool:
+    qa, qb = _quote_attribution(original, known), _quote_attribution(proposed, known)
+    return any(k in qb and qa[k] and qb[k] and not _same_speaker(qa[k], qb[k]) for k in qa)
+
+
+def _same_speaker(x: frozenset[str], y: frozenset[str]) -> bool:
+    if x & y:
+        return True
+    # "Lydia said" -> "she said": a pronoun can stand for the same named speaker.
+    return bool((x | y) & _SUBJ_PRONOUNS) and not (x - _SUBJ_PRONOUNS and y - _SUBJ_PRONOUNS)
+
+
+def _sentence_tense_flip(original: str, proposed: str) -> bool:
+    """A rewritten sentence whose narration switched wholly from past to present (or back)."""
+    a_side, b_side = _changed_sides(_narration(original), _narration(proposed))
+    if not a_side.strip() or not b_side.strip():
+        return False
+    pa, ra = _tense_profile(a_side)
+    pb, rb = _tense_profile(b_side)
+    return (pa >= 1 and ra == 0 and rb >= 1 and pb == 0) or (ra >= 1 and pa == 0 and pb >= 1 and rb == 0)
 
 
 def _tokens(text: str) -> set[str]:
@@ -667,6 +982,21 @@ def check_fidelity(
             hard.append(f"Negation changed in a rewritten sentence (meaning inverted?): {flips[0]!r}")
         if not _is_subsequence(_speaker_sequence(proposed), _speaker_sequence(original)):
             hard.append("Speaker attribution changed or reordered.")
+        elif dialogue_spans(original) and _attribution_changed(original, proposed, actor_known):
+            hard.append("Speaker attribution changed: a quoted line now sits next to a different character's beat.")
+        if _pronoun_swaps(original, proposed):
+            hard.append("Who-does-what changed: a pronoun was swapped for another (whose/whom changed).")
+        shifts = _operator_shifts(original, proposed, flagged_phrases)
+        if shifts and "scarcity" in shifts[0]:
+            hard.append(f"Negation changed in a rewritten sentence (few/little vs a few/a little): {shifts[0]}")
+        elif shifts:
+            hard.append(f"Meaning changed in a rewritten sentence (hedge/modal/quantity/time/cause/certainty): {shifts[0]}")
+        new_desc = sorted(_descriptor_pairs(proposed) - _descriptor_pairs(original))
+        if new_desc:
+            hard.append("Description attached to a character that the original paragraph does not give: "
+                        + ", ".join(f"{w} = {d}" for w, d in new_desc[:3]))
+        if _sentence_tense_flip(original, proposed):
+            hard.append("Tense drift: a rewritten sentence switches the narration's tense.")
         if _quotes_balanced(original) and not _quotes_balanced(proposed):
             hard.append("Unbalanced quotation marks: the edit split or orphaned a quote.")
     else:
