@@ -413,6 +413,51 @@ class PanelEditorTests(_Book):
         t = "We know that the results hold. She said softly that they began to fail."
         self.assertEqual({h["rule_id"] for h in craft.detect_craft(t, profile="nonfiction")}, set())
 
+    def _h(self, sc) -> str:  # noqa: ANN001
+        return devedit._scene_hash(sc)
+
+    def test_regression_unverified_change_not_reported_as_no_change(self) -> None:
+        sc = self.ms.scenes[0]
+        devedit.record_cards(self.state, self.ms, {"cards": [{"scene_id": sc.id, "scene_hash": self._h(sc), "purpose": "p",
+                                                             "change": {"what": "x", "quote": "typo'd quote not in text"}}]})
+        self.assertIsNone(devedit.load_cards(self.state)[sc.id]["change"])
+        self.assertNotIn(sc.id, [r["scene_id"] for r in devedit.build_letter(self.state, self.ms)["no_change"]])
+
+    def test_regression_card_missing_thread_key_rejected_not_crash(self) -> None:
+        sc = self.ms.scenes[0]
+        res = devedit.record_cards(self.state, self.ms, {"cards": [{
+            "scene_id": sc.id, "scene_hash": self._h(sc), "purpose": "p", "change": {"what": ""},
+            "threads_opened": [{"quote": "way her mother had"}]}]})
+        self.assertTrue(any("missing thread" in r["reason"] for r in res["rejected"]))
+        devedit.build_packet(self.state, self.ms)
+        devedit.build_letter(self.state, self.ms)  # neither raises
+
+    def test_regression_card_with_rejections_is_reserved(self) -> None:
+        sc = self.ms.scenes[0]
+        devedit.record_cards(self.state, self.ms, {"cards": [{
+            "scene_id": sc.id, "scene_hash": self._h(sc), "purpose": "p", "change": {"what": ""},
+            "plot_holes": [{"problem": "invented", "quote": "she burned the letter", "severity": "high"}]}]})
+        self.assertEqual(devedit.build_packet(self.state, self.ms)["scenes"][0]["scene_id"], sc.id)
+        devedit.record_cards(self.state, self.ms, {"cards": [{
+            "scene_id": sc.id, "scene_hash": self._h(sc), "purpose": "p", "change": {"what": ""}}]})
+        self.assertNotEqual(devedit.build_packet(self.state, self.ms)["scenes"][0]["scene_id"], sc.id)
+
+    def test_regression_packet_lists_all_open_threads_beyond_60_cards(self) -> None:
+        text = "# One\n\n" + "\n\n".join(f"# Scene {i}\n\nThread number {i} begins here with a word." for i in range(70)) + "\n"
+        book = Path(self._tmp.name) / "many.md"
+        book.write_text(text, encoding="utf-8")
+        ms = parse_manuscript(book)
+        st = ProjectState(book)
+        scenes = [sc for sc in ms.scenes if sc.paragraphs]
+        cards = [{"scene_id": sc.id, "scene_hash": devedit._scene_hash(sc), "purpose": "p", "change": {"what": ""},
+                  "threads_opened": [{"thread": f"t{i}", "quote": f"Thread number {i} begins"}]}
+                 for i, sc in enumerate(scenes[:-1])]
+        devedit.record_cards(st, ms, {"cards": cards})
+        pk = devedit.build_packet(st, ms)
+        self.assertLessEqual(len(pk["book_so_far"]), 60)
+        self.assertIn("t0", [t["thread"] for t in pk["open_threads"]])
+        self.assertEqual(len(pk["open_threads"]), len(scenes) - 1)
+
     def test_stdlib_craft_rules(self) -> None:
         ids = {h["rule_id"] for h in craft.detect_craft("\"No,\" she retorted. He began to walk.")}
         self.assertTrue({"craft_ornate_tag", "craft_began_to"} <= ids, ids)
