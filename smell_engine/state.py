@@ -136,7 +136,7 @@ def align_positions(old: list[str], new: list[str], weak: set[str] | frozenset[s
 
     `weak` hashes (short paragraphs such as "I nodded.") are unique only by chance: they map only
     when at least one side is pinned by an unchanged unique neighbour, or by the file edge while
-    some other paragraph still aligns (never into a wholly rewritten file), so an
+    the paragraph two away still aligns uniquely (never into a rewritten ending), so an
     approval never follows a short line into an unrelated scene after its neighbours changed.
     """
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
@@ -164,16 +164,21 @@ def align_positions(old: list[str], new: list[str], weak: set[str] | frozenset[s
             if not (prev_ok and next_ok):
                 continue
         elif h in weak:
-            # A real unique neighbour must pin one side, or the file edge while some other paragraph
-            # still aligns, so a short line at EOF never follows into a wholly rewritten file.
+            # A real unique neighbour must pin one side, or the file edge while the paragraph two
+            # away still aligns uniquely, so a short line at EOF never follows into a rewritten ending.
             at_start = oi == 0 and nj == 0
             at_end = oi == len(old) - 1 and nj == len(new) - 1
             prev_pin = oi > 0 and nj > 0 and unique_pin(oi - 1, nj - 1)
             next_pin = oi < len(old) - 1 and nj < len(new) - 1 and unique_pin(oi + 1, nj + 1)
-            # (the edge counts while anything else in the file still aligns: an edit to the
-            # line's only neighbour must not orphan it, a wholesale rewrite must)
-            anchored = any(k != oi and old[k] not in weak for k in raw)  # a real paragraph still aligns
-            if not (prev_pin or next_pin or (at_start and at_end) or ((at_start or at_end) and anchored)):
+            # (the edge counts when the paragraph two away still pins: an edit to the line's only
+            # neighbour must not orphan it, but a replaced closing scene that ends on the same
+            # "I nodded." must not inherit the old scene's approval)
+            def kept_unique(k: int) -> bool:  # the paragraph k still aligns somewhere, uniquely
+                return k in raw and old_counts[old[k]] == 1 and new_counts[new[raw[k]]] == 1
+
+            near_pin = (at_end and oi >= 2 and kept_unique(oi - 2)) or (
+                at_start and oi + 2 < len(old) and kept_unique(oi + 2))
+            if not (prev_pin or next_pin or (at_start and at_end) or near_pin):
                 continue
         out[oi] = nj
     return out
@@ -222,14 +227,9 @@ def _apply_ruled_voice(report: dict[str, Any], rulings: list[Any]) -> None:
                 key = "severe" if f["severity"] == "severe" else "structural"
                 m[key] = max(0, m.get(key, 0) - 1)
                 pr["priority_score"] = max(0, pr.get("priority_score", 0) - (24 if key == "severe" else 12))
-            live = [f for f in pr["findings"] if not f.get("ruled_voice")]
-            defects = sum(1 for f in live if f.get("severity") in {"severe", "structural"})
-            shapes = {f["rule_id"] for f in live if f.get("tier") == "shape"} | {n.get("code") for n in pr.get("structural_notes", [])}
-            from .static_analyzer import repeated_shape_signal
+            from .static_analyzer import recompute_candidate
 
-            pr["has_defect"] = defects > 0
-            pr["repeated_shape"] = repeated_shape_signal(live)
-            pr["is_candidate"] = defects > 0 or len(shapes) >= 3 or pr["repeated_shape"]
+            recompute_candidate(pr)
 
 
 def _refresh_ruled_aggregates(report: dict[str, Any]) -> None:

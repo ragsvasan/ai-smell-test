@@ -1,0 +1,456 @@
+{
+  "_description": "Gemini Round 7 fresh blind recall benchmark: 15 synthetic AI-style literary fiction scenes (r7_ai_01.md..r7_ai_15.md, 300-800 words each) and 6 human-register control scenes (r7_ctrl_01.md..r7_ctrl_06.md, 300-800 words each). At most one planted tell per paragraph. Zero book text.",
+  "ai_scenes": [
+    "r7_ai_01.md",
+    "r7_ai_02.md",
+    "r7_ai_03.md",
+    "r7_ai_04.md",
+    "r7_ai_05.md",
+    "r7_ai_06.md",
+    "r7_ai_07.md",
+    "r7_ai_08.md",
+    "r7_ai_09.md",
+    "r7_ai_10.md",
+    "r7_ai_11.md",
+    "r7_ai_12.md",
+    "r7_ai_13.md",
+    "r7_ai_14.md",
+    "r7_ai_15.md"
+  ],
+  "control_scenes": [
+    "r7_ctrl_01.md",
+    "r7_ctrl_02.md",
+    "r7_ctrl_03.md",
+    "r7_ctrl_04.md",
+    "r7_ctrl_05.md",
+    "r7_ctrl_06.md"
+  ],
+  "labels": [
+    {
+      "scene": "r7_ai_01.md",
+      "paragraph_index": 2,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator explains the emotional meaning of the physical retreat just dramatized"
+    },
+    {
+      "scene": "r7_ai_01.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Bare-plural role noun + relcl + 'soon discover that' present-tense moral"
+    },
+    {
+      "scene": "r7_ai_01.md",
+      "paragraph_index": 4,
+      "tell_type": "paraphrased_subtext",
+      "note": "2025-26 paraphrased 'something shifted' ('a quiet geometry realigned...')"
+    },
+    {
+      "scene": "r7_ai_01.md",
+      "paragraph_index": 5,
+      "tell_type": "negation_pivot",
+      "note": "Mixed soft-dash negation + dash-antithesis pivot pair"
+    },
+    {
+      "scene": "r7_ai_01.md",
+      "paragraph_index": 6,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'and in that moment... nothing would ever be the same'"
+    },
+    {
+      "scene": "r7_ai_02.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Measured micro-beats ('tightened by a fraction', 'a fraction of a second too long')"
+    },
+    {
+      "scene": "r7_ai_02.md",
+      "paragraph_index": 2,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Smell/taste concrete + abstract zeugma"
+    },
+    {
+      "scene": "r7_ai_02.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Multi-term clinical therapy-speak in dialogue"
+    },
+    {
+      "scene": "r7_ai_02.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Indefinite singular 'A stitch...' + 'always tears' craft aphorism"
+    },
+    {
+      "scene": "r7_ai_02.md",
+      "paragraph_index": 5,
+      "tell_type": "tricolon",
+      "note": "Three 3-beat tricolons in one paragraph"
+    },
+    {
+      "scene": "r7_ai_03.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/puffery markers ('rich tapestry', 'meticulous', 'constituted', 'testament to')"
+    },
+    {
+      "scene": "r7_ai_03.md",
+      "paragraph_index": 3,
+      "tell_type": "narrated_restatement",
+      "note": "Explicit narrator explanation of the refusal beat just dramatized"
+    },
+    {
+      "scene": "r7_ai_03.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Three stacked participial body-part tails in one sentence"
+    },
+    {
+      "scene": "r7_ai_03.md",
+      "paragraph_index": 5,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Free-relative 'What salt water teaches...' present-tense gloss"
+    },
+    {
+      "scene": "r7_ai_03.md",
+      "paragraph_index": 6,
+      "tell_type": "mic_drop_closer",
+      "note": "Stock quiet fade-out ('said nothing more') at scene close"
+    },
+    {
+      "scene": "r7_ai_04.md",
+      "paragraph_index": 1,
+      "tell_type": "paraphrased_subtext",
+      "note": "Paraphrased 'something shifted / unspoken understanding' ('unvoiced treaty settled...')"
+    },
+    {
+      "scene": "r7_ai_04.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Canonical breath cliché + purple 'wave of relief washed over'"
+    },
+    {
+      "scene": "r7_ai_04.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Single/paraphrased modern therapy-speak ('nervous-system capacity', 'blame energy')"
+    },
+    {
+      "scene": "r7_ai_04.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Modified plural 'Old debts keep...' + mid-sentence thought tag"
+    },
+    {
+      "scene": "r7_ai_04.md",
+      "paragraph_index": 5,
+      "tell_type": "epistemic_hedge",
+      "note": "Stacked qualifiers ('something closer to', 'the kind of... that', 'I want to be honest about')"
+    },
+    {
+      "scene": "r7_ai_05.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Soft 'half an inch' + strict 'almost imperceptibly' micro-beat"
+    },
+    {
+      "scene": "r7_ai_05.md",
+      "paragraph_index": 2,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Non-smell 'carried...' + canonical 'tasted of verdigris and old failure'"
+    },
+    {
+      "scene": "r7_ai_05.md",
+      "paragraph_index": 3,
+      "tell_type": "negation_pivot",
+      "note": "Soft-dash negation + staccato negation + dash antithesis"
+    },
+    {
+      "scene": "r7_ai_05.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Bare-plural 'Men who lay...' + 'come to understand that' aphorism"
+    },
+    {
+      "scene": "r7_ai_05.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'Whatever came next, ... was ready' + 'that ... was enough'"
+    },
+    {
+      "scene": "r7_ai_06.md",
+      "paragraph_index": 2,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator decodes the symbolic prop beat just shown in the preceding paragraph"
+    },
+    {
+      "scene": "r7_ai_06.md",
+      "paragraph_index": 3,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'air crackled with' + 'unspoken understanding' + 'weight of the silence'"
+    },
+    {
+      "scene": "r7_ai_06.md",
+      "paragraph_index": 4,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Three strong clinical therapy-speak phrases in period legal dialogue"
+    },
+    {
+      "scene": "r7_ai_06.md",
+      "paragraph_index": 5,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "'Every courtroom transcript is...' generic present-tense moral"
+    },
+    {
+      "scene": "r7_ai_07.md",
+      "paragraph_index": 1,
+      "tell_type": "paraphrased_subtext",
+      "note": "Variant 'something quiet shifted in the grease-warm air between their chairs'"
+    },
+    {
+      "scene": "r7_ai_07.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Triple stock body cliché ('breath caught', 'knuckles turned white', 'shiver ran down')"
+    },
+    {
+      "scene": "r7_ai_07.md",
+      "paragraph_index": 3,
+      "tell_type": "participial_beat_stack",
+      "note": "Two '-ing' sentence openers + three participial body tails"
+    },
+    {
+      "scene": "r7_ai_07.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Bare abstract singular 'Silence ages...' present-tense aphorism"
+    },
+    {
+      "scene": "r7_ai_07.md",
+      "paragraph_index": 6,
+      "tell_type": "mic_drop_closer",
+      "note": "Detached 1-sentence semicolon binary mic-drop closer"
+    },
+    {
+      "scene": "r7_ai_08.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/base puffery ('visceral', 'nuanced', 'ecosystem', 'profoundly intertwined')"
+    },
+    {
+      "scene": "r7_ai_08.md",
+      "paragraph_index": 3,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator spells out the exact financial/emotional meaning of chalking her own mark"
+    },
+    {
+      "scene": "r7_ai_08.md",
+      "paragraph_index": 4,
+      "tell_type": "negation_pivot",
+      "note": "Soft-dash negation + dash-antithesis pivot pair"
+    },
+    {
+      "scene": "r7_ai_08.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade-out + 'nothing left to say' closer"
+    },
+    {
+      "scene": "r7_ai_09.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Measured micro-beats ('barest fraction of a millimeter', 'hair's breadth')"
+    },
+    {
+      "scene": "r7_ai_09.md",
+      "paragraph_index": 2,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Therapy-speak dialogue ('unpack what...', 'validate my feelings', 'centering...')"
+    },
+    {
+      "scene": "r7_ai_09.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Concrete-material generic subject 'Glass remembers...' (not in _ABSTRACT_SUBJECTS!)"
+    },
+    {
+      "scene": "r7_ai_09.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "3-verb action triad + 3-adjective tricolon"
+    },
+    {
+      "scene": "r7_ai_09.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'in that moment... realized that everything had changed'"
+    },
+    {
+      "scene": "r7_ai_10.md",
+      "paragraph_index": 1,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Smell/taste concrete + abstract zeugma"
+    },
+    {
+      "scene": "r7_ai_10.md",
+      "paragraph_index": 2,
+      "tell_type": "paraphrased_subtext",
+      "note": "Paraphrased 'something shifted' ('an invisible partition dissolved...')"
+    },
+    {
+      "scene": "r7_ai_10.md",
+      "paragraph_index": 3,
+      "tell_type": "stock_body_cliche",
+      "note": "Stock purple/body clichés ('ghost of a smile', 'heart hammered against his ribs')"
+    },
+    {
+      "scene": "r7_ai_10.md",
+      "paragraph_index": 4,
+      "tell_type": "epistemic_hedge",
+      "note": "Triple narrator hedge ('something close to', 'the kind of...', 'I want to be plain about')"
+    },
+    {
+      "scene": "r7_ai_11.md",
+      "paragraph_index": 2,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator explains the dramatic gesture of throwing down the stamping hammer"
+    },
+    {
+      "scene": "r7_ai_11.md",
+      "paragraph_index": 3,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Past-tense frame 'That was the thing about...' mid-scene thesis gloss"
+    },
+    {
+      "scene": "r7_ai_11.md",
+      "paragraph_index": 4,
+      "tell_type": "negation_pivot",
+      "note": "Soft-dash negation + staccato negation + dash antithesis"
+    },
+    {
+      "scene": "r7_ai_11.md",
+      "paragraph_index": 5,
+      "tell_type": "kobak_vocabulary",
+      "note": "PNAS/Kobak bloat ('seamless', 'underscoring', 'pivotal')"
+    },
+    {
+      "scene": "r7_ai_12.md",
+      "paragraph_index": 1,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Strict micro-beats ('tiniest fraction', 'a fraction of a beat too long')"
+    },
+    {
+      "scene": "r7_ai_12.md",
+      "paragraph_index": 2,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Anachronistic therapy-speak ('feel unseen', 'lean into that discomfort', 'gaslighting')"
+    },
+    {
+      "scene": "r7_ai_12.md",
+      "paragraph_index": 3,
+      "tell_type": "something_shifted",
+      "note": "Canonical 'something shifted between them'"
+    },
+    {
+      "scene": "r7_ai_12.md",
+      "paragraph_index": 4,
+      "tell_type": "participial_beat_stack",
+      "note": "Two '-ing' openers + three participial body tails"
+    },
+    {
+      "scene": "r7_ai_12.md",
+      "paragraph_index": 5,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'and somehow... that was enough'"
+    },
+    {
+      "scene": "r7_ai_13.md",
+      "paragraph_index": 2,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator explains the refusal gesture just dramatized in the preceding paragraph"
+    },
+    {
+      "scene": "r7_ai_13.md",
+      "paragraph_index": 3,
+      "tell_type": "sensory_synesthesia_cliche",
+      "note": "Double sensory/abstract zeugma"
+    },
+    {
+      "scene": "r7_ai_13.md",
+      "paragraph_index": 4,
+      "tell_type": "mid_scene_thesis_gloss",
+      "note": "Indefinite concrete NP 'A mountain...' + 'never forgets' personified gloss"
+    },
+    {
+      "scene": "r7_ai_13.md",
+      "paragraph_index": 5,
+      "tell_type": "negation_pivot",
+      "note": "Soft-dash negation paired with 'not only... but also' binary symmetry companion"
+    },
+    {
+      "scene": "r7_ai_13.md",
+      "paragraph_index": 6,
+      "tell_type": "mic_drop_closer",
+      "note": "Cinematic fade-out exit into grey cloud"
+    },
+    {
+      "scene": "r7_ai_14.md",
+      "paragraph_index": 1,
+      "tell_type": "overexplained_subtext",
+      "note": "Canonical 'silence stretched between' + 'the unspoken truth'"
+    },
+    {
+      "scene": "r7_ai_14.md",
+      "paragraph_index": 2,
+      "tell_type": "stock_body_cliche",
+      "note": "Stock physical/purple tells ('stomach dropped like a stone', 'flicker of fear')"
+    },
+    {
+      "scene": "r7_ai_14.md",
+      "paragraph_index": 3,
+      "tell_type": "therapy_speak_dialogue",
+      "note": "Clinical therapy-speak ('do the inner work on ourselves', 'process our feelings')"
+    },
+    {
+      "scene": "r7_ai_14.md",
+      "paragraph_index": 4,
+      "tell_type": "tricolon",
+      "note": "Three 3-beat tricolons in one paragraph"
+    },
+    {
+      "scene": "r7_ai_14.md",
+      "paragraph_index": 5,
+      "tell_type": "mic_drop_closer",
+      "note": "Wrap-up opener 'In the end,' + aphoristic closing moral"
+    },
+    {
+      "scene": "r7_ai_15.md",
+      "paragraph_index": 1,
+      "tell_type": "kobak_vocabulary",
+      "note": "Kobak/PNAS terms ('labyrinth of', 'meticulous', 'holistic', 'facilitated')"
+    },
+    {
+      "scene": "r7_ai_15.md",
+      "paragraph_index": 3,
+      "tell_type": "narrated_restatement",
+      "note": "Narrator explains the exact meaning of sliding the specimen sheet over the letter"
+    },
+    {
+      "scene": "r7_ai_15.md",
+      "paragraph_index": 4,
+      "tell_type": "paraphrased_subtext",
+      "note": "2025-26 paraphrased subtext shift ('a silent recalibration passed across...')"
+    },
+    {
+      "scene": "r7_ai_15.md",
+      "paragraph_index": 5,
+      "tell_type": "micro_fraction_body_beat",
+      "note": "Double strict micro-fraction beat"
+    },
+    {
+      "scene": "r7_ai_15.md",
+      "paragraph_index": 6,
+      "tell_type": "tidy_epiphany",
+      "note": "Canonical 'it was only the beginning' epiphany close"
+    }
+  ]
+}

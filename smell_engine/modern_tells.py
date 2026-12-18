@@ -116,6 +116,8 @@ _GLOSS_FRAME_RE = re.compile(
 _THOUGHT_TAG_RE = re.compile(
     r",\s+(?:[A-Z][\w'’-]+|he|she|they|I|we)\s+(?:realized|realised|thought|reflected|knew|decided|understood|"
     r"supposed|figured|mused|considered|remembered|suspected|noted|guessed)\b[^,]{0,40},")
+_FRAME_PAST_RE = re.compile(r"(?<!\bare\s)(?<!\bis\s)(?<!\baren)(?<!\bisn)\b(?:never|n[o'’]t|cannot)\s+(?:\w{3,}ed|came|went|saw|took|left|stood|sat|knew|"
+                            r"felt|told|said|gave|got|made|found|kept|held|grew|fell|ran|let|shut)\b", re.IGNORECASE)
 _PAST_RE = re.compile(r"\b(?:\w{3,}ed|was|were|had|did|said|went|came|saw|knew|felt|told|took|left|stood|sat)\b",
                       re.IGNORECASE)
 _GENERIC_DETS = {"some", "every", "no", "all", "most", "any"}
@@ -131,6 +133,32 @@ def _hit(rule_id: str, name: str, severity: str, start: int, end: int, text: str
             "source": "modern_tells", "start": start, "end": end, "match": text[start:end], "message": message}
 
 
+_COORD_VERB_RE = re.compile(r"\s+and\s+(?:[a-z]{2,}ed|shook|stood|wept|went|came|turned|sat|fell|ran|ate|drank|"
+                            r"spoke|swore|slept|woke|rose|bit|hid|held|kept|left|lay|took|threw|tore|hung)\b",
+                            re.IGNORECASE)
+
+
+def _cut_at_coordinated_verb(text: str, offset: int, span: str) -> str:
+    """End the list where "and" starts a second verb phrase ("smelled of brandy and shook with
+    shame"): the abstraction after it belongs to another verb, not to the smell."""
+    ands = [a for a in re.finditer(r"\s+and\s+", span)]
+    if not ands:
+        return span
+    from .fidelity import _nlp
+
+    nlp = _nlp()
+    if nlp is not None:
+        doc = nlp(text)
+        for a in ands:
+            pos = offset + a.end()
+            tok = next((t for t in doc if t.idx == pos), None)
+            if tok is not None and tok.tag_ in {"VBD", "VBZ", "VBP"} and tok.dep_ == "conj":
+                return span[:a.start()]
+        return span
+    v = _COORD_VERB_RE.search(span)
+    return span[:v.start()] if v else span
+
+
 def _sensory_zeugma(text: str) -> list[tuple[int, int]]:
     """A smell/taste list that yokes a concrete thing to an abstraction ("bleach and old regret")."""
     out = []
@@ -138,6 +166,8 @@ def _sensory_zeugma(text: str) -> list[tuple[int, int]]:
         tail = text[m.end():m.end() + 90]
         stop = _STOP_RE.search(tail)
         span = tail[:stop.start()] if stop else tail
+        words = span.split()
+        span = _cut_at_coordinated_verb(text, m.end(), span)
         words = span.split()
         if len(words) > 12 or not re.search(r"\b(?:and|with)\b", span) or _FINITE_RE.search(span):
             continue
@@ -182,6 +212,12 @@ def _generic_gloss(text: str) -> tuple[int, int] | None:
     if not 4 <= len(words) <= 22:
         return None
     if _GLOSS_FRAME_RE.search(sent.strip().lstrip("\"'“‘")):
+        # the frame is a moral only in the present, after past narration ("Some doors never
+        # opened from the courtyard side" is an event)
+        stripped = sent.strip().lstrip("\"'“‘")
+        if not _PAST_RE.search(text[:start]) or (
+                not re.match(r"(?i)(?:that|this)\s+was\s+the\s+thing", stripped) and _FRAME_PAST_RE.search(stripped)):
+            return None
         return start, end
     # Cheap lexical gate before any parse: a generic subject up front, no past tense in the
     # sentence, and a past-tense paragraph before it. Ordinary paragraphs never reach spaCy.

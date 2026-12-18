@@ -250,6 +250,8 @@ _NEG_IMPLICATIVES = {
 } | {f"{b}{s}" for b in ("fail", "avoid", "prevent", "neglect") for s in ("", "s", "ed", "ing")} | {
     "refusing", "declining", "ceasing", "deny", "denies", "denied", "denying",
     "forget", "forgets", "forgot", "forgotten", "forgetting", "stop", "stops", "stopped", "stopping",
+    "forbid", "forbids", "forbade", "forbad", "forbidden", "forbidding",
+    "prohibit", "prohibits", "prohibited", "prohibiting",
 }
 _NEG_ADVERBS = {"never", "hardly", "barely", "scarcely", "seldom", "rarely", "not", "n't", "n’t"}
 _NEG_PRONOUNS = {"nothing", "nobody", "none", "nowhere", "no", "noone"}
@@ -595,6 +597,9 @@ _OPERATOR_WORDS = {
     "unless": "unless", "if": "condition",
     "always": "always", "usually": "often", "often": "often", "frequently": "often", "generally": "often",
     "sometimes": "sometimes", "occasionally": "sometimes", "only": "only",
+    # prior completion and scope over a pair: "had already burned it when..." is an event order,
+    # "did not recognize both" is not "did not recognize either"
+    "already": "already", "both": "both", "either": "either", "neither": "neither",
 }
 # Coordinators that can restate a subordinator's relation ("because it rained" -> "it rained, so"):
 # they cancel a matching subordinator lost or gained, and never count on their own.
@@ -618,6 +623,9 @@ _OPERATOR_IDIOM_RE = re.compile(
     r"\b(?:at\s+all|after\s+all|all\s+right|all\s+the\s+same|each\s+other|"
     r"may\s+be|if\s+only|as\s+if|as\s+though|even\s+if|ever\s+since)\b"
     r"|(?:n['’]t|\bnot)\s+until\b", re.IGNORECASE)
+_ASPECT_RE = re.compile(r"(?:n['’]t|\bnot|\bcannot)\s+yet\b|\bno\s+longer\b", re.IGNORECASE)
+_TEMPORAL_LINKS = {"when", "before", "after", "until", "till", "by", "once", "while", "since"}
+_ASPECT_RE_LABEL = {"yet": "not yet", "longer": "no longer"}
 _HEDGE_RE = re.compile(r"\b(?:maybe|perhaps|probably|possibly|presumably|apparently|seemingly)\b", re.IGNORECASE)
 _TIME_HEADS = {"morning", "noon", "night", "evening", "afternoon", "dawn", "dusk", "midnight", "week",
                "month", "year", "day", "hour", "minute", "time", "spring", "summer", "autumn", "winter"}
@@ -630,6 +638,9 @@ def _operators(text: str) -> list[tuple[str, str, str]]:
     the operator leaves the anchor standing."""
     bounds = [(f"at {m.group(1).lower()}", "", "") for m in re.finditer(r"\bat\s+(most|least)\b", text, re.IGNORECASE)]
     text = re.sub(r"\bat\s+(?:most|least)\b", " ", text, flags=re.IGNORECASE)
+    # "had not yet reached" (not so far) vs "never reached"; "no longer" (it used to)
+    bounds += [(_ASPECT_RE_LABEL[m.group(0).lower().split()[-1]], "", "") for m in _ASPECT_RE.finditer(text)]
+    text = _ASPECT_RE.sub(" ", text)
     text = _OPERATOR_IDIOM_RE.sub(" ", text)
     nlp = _nlp()
     if nlp is None:
@@ -653,6 +664,17 @@ def _operators(text: str) -> list[tuple[str, str, str]]:
             continue
         if w in {"some", "all", "each", "every"} and t.dep_ not in {"det", "predet", "nsubj", "dobj", "pobj", "quantmod", "amod", "nsubjpass"}:
             continue
+        if w == "yet" and t.dep_ == "advmod" and any(c.dep_ == "neg" for c in t.head.children):
+            ops.append(("not yet", anchor))  # "had not reached the lock yet"
+            continue
+        if w in {"both", "either", "neither"} and (t.dep_ in {"nsubj", "nsubjpass", "cc", "preconj"} or not any(
+                x.dep_ == "neg" or x.lower_ in {"never", "hardly", "barely", "scarcely", "without", "nor"}
+                for x in t.sent)) and w != "neither":
+            continue  # "both tired and hungry" is a trim; scope matters only under negation
+        if w == "neither" and t.dep_ in {"cc", "preconj"}:
+            continue
+        if w == "already" and not any(x.lower_ in _TEMPORAL_LINKS for x in t.sent):
+            continue  # "was already boiling" -> "was boiling" is a filler cut; "already ... when" orders events
         if w == "only" and t.dep_ not in {"advmod", "amod", "det", "quantmod"}:
             continue  # "the only one" vs "only nodded"
         if w in _COORDINATORS and t.dep_ in {"cc", "advmod", "mark", "prep"} and w != "since":
@@ -662,6 +684,9 @@ def _operators(text: str) -> list[tuple[str, str, str]]:
             if t.dep_ == "prep":  # "before the inspector arrived" / "until noon": bears on its object
                 obj = next((c for c in t.children if c.dep_ in {"pobj", "pcomp"}), None)
                 anchor = _vlemma(obj) if obj is not None else anchor
+            elif t.dep_ == "mark" and t.head.dep_ == "advcl" and t.head.head is not t.head:
+                # "X before he set Y" relates two events: cutting the X clause removes the relation
+                anchor = f"{anchor}+{_vlemma(t.head.head)}"
             ops.append((_OPERATOR_WORDS[w], anchor))
             continue
         if t.dep_ == "prep" and w in {"by", "on", "in", "at", "within"}:
@@ -696,6 +721,7 @@ def _operator_shifts(original: str, proposed: str, flagged_phrases: list[str] | 
 
     # Narration only: a dialogue tag's quote parses as a clausal complement ("..." Julian whispered).
     a_side, b_side = _changed_sides(_narration(original), _narration(proposed))
+    a_full = a_side  # before flagged phrases are blanked: the parse that links clauses
     for ph in sorted({p for p in flagged_phrases or [] if p and p.strip()}, key=len, reverse=True):
         a_side = re.sub(rf"(?<!\w){re.escape(ph)}(?!\w)", " ", a_side, flags=re.IGNORECASE)
     if not a_side.strip() or not b_side.strip() or _content_overlap(a_side, b_side) < 0.5:
@@ -740,9 +766,18 @@ def _operator_shifts(original: str, proposed: str, flagged_phrases: list[str] | 
         b_lem = {lemma(w) for w in _WORD_RE.findall(b_side.lower())} | {
             _vlemma(t) for t in (_nlp()(b_side) if _nlp() is not None else [])}
         anchors = {}
-        for lbl, anc, _verb in ops_a:
+        # (the full sentence's parse too: blanking "jaw tightened by a fraction" leaves "before"
+        # hanging on the kept verb, though the event it ordered is gone)
+        full = _operators(a_full) if a_full != a_side else []
+        full_lbls = {o[0] for o in full}
+        for lbl, anc, _verb in [o for o in ops_a if o[0] not in full_lbls] + full:
             anchors.setdefault(lbl, set()).add(anc)
-        lost = [x for x in lost if any(not anc or anc in b_lem for anc in anchors.get(x, {""}))]
+        # A clause-linking operator ("before", "if") is waived with its linked clause only on a
+        # pure cut: a rewrite that brings in a new verb ("stayed" -> "remained") may be restating it.
+        cut_only = verbs_b <= verbs_a
+        lost = [x for x in lost if any(
+            not anc or (all(p in b_lem for p in anc.split("+")) if cut_only else anc.split("+")[0] in b_lem)
+            for anc in anchors.get(x, {""}))]
         # A knowledge verb cut on its own leaves the fact asserted ("I knew she left" -> "She left");
         # a belief verb cut while a hedge stays keeps the doubt ("I think maybe he was right").
         # The hedge must modify the complement's own verb, not another clause of the sentence.
@@ -774,6 +809,18 @@ def _object_pronouns(text: str) -> set[str]:
             and t.dep_ in {"dobj", "pobj", "dative", "iobj"}}
 
 
+_WEATHER_VERBS = {"rain", "snow", "hail", "drizzle", "pour", "thunder", "sleet", "storm"}
+_AMBIENT_WORDS = {"cold", "hot", "warm", "cool", "chilly", "dark", "light", "bright", "dim", "late", "early",
+                  "quiet", "silent", "still", "loud", "noisy", "damp", "wet", "humid", "dry", "windy", "foggy",
+                  "misty", "cloudy", "sunny", "stormy", "rainy", "freezing", "muggy", "stuffy", "calm"} | _TIME_HEADS
+
+
+_LINKING_VERBS = {"be", "get", "grow", "become", "turn", "feel", "seem", "look"}
+_CLOCK_WORDS = {"o'clock", "o’clock", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+                "january", "february", "march", "april", "june", "july", "august", "september", "october",
+                "november", "december", "past", "quarter", "half"}
+
+
 def _dummy_it(text: str) -> int:
     """How many "it"s are expletive/dummy subjects ("It took her an hour to...", "It was late")."""
     nlp = _nlp()
@@ -785,6 +832,13 @@ def _dummy_it(text: str) -> int:
             continue
         if t.dep_ == "expl" or (t.dep_ == "nsubj" and any(c.dep_ in {"xcomp", "ccomp", "csubj"} for c in t.head.children)):
             n += 1
+        elif t.dep_ == "nsubj" and (t.head.lemma_.lower() in _WEATHER_VERBS or (
+                t.head.lemma_.lower() in _LINKING_VERBS and any(
+                    c.dep_ in {"acomp", "attr", "oprd"} and (
+                        c.lemma_.lower() in _AMBIENT_WORDS or c.ent_type_ in {"TIME", "DATE"} or c.pos_ == "NUM"
+                        or c.lemma_.lower() in _CLOCK_WORDS)
+                    for c in t.head.children))):
+            n += 1  # "It was cold in the corridor", "It was raining", "It was midnight": nobody
     return n
 
 
@@ -824,17 +878,28 @@ def _pronoun_swaps(original: str, proposed: str) -> bool:
     pa, pb = +pa, +pb
     lost, gained = pa - pb, pb - pa
     # "His eyes met hers" -> "Their eyes met", "My brother and I" -> "We": a plural that merges
-    # two or more people is not a trade; one person becoming "their" is.
-    merge = set(gained) <= {"3p", "1p"} and sum(lost.values()) >= 2
+    # two or more people is not a trade; one person's "his ... his" becoming "their" is, and so
+    # is third-person narration becoming "our". Names dropped alongside count as people merged.
+    dropped_names = {n.lower() for n in _proper_nouns(a_side, set())} - {
+        n.lower() for n in _proper_nouns(b_side, set())}
+    people = len(set(lost)) + len(dropped_names)
+    merge = bool(gained) and (
+        (set(gained) == {"1p"} and "1s" in lost and (
+            people >= 2 or re.search(r"\band\s+(?:I|me)\b|\b(?:I|me)\s+and\b", a_side)))
+        or (set(gained) == {"3p"} and set(lost) <= {"3m", "3f", "3n", "3p"} and (
+            people >= 2 or re.search(r"\b(?:he|she|him|her)\s+and\s+(?:his|her)\b|\band\s+(?:he|she)\b",
+                                     a_side, re.IGNORECASE))))
     if lost and gained and not merge:
         return True
-    # Same people, owners traded between objects: "his passport ... her pocket" -> "her passport
-    # ... his pocket".
-    oa, ob = (_possessive_pairs(a_side), _possessive_pairs(b_side)) if pa == pb else ({}, {})
+    # Owners traded between objects: "his passport ... her pocket" -> "her passport ... his
+    # pocket", including when another pronoun is trimmed alongside ("before she left" ->
+    # "before leaving").
+    oa, ob = _possessive_pairs(a_side), _possessive_pairs(b_side)
     for noun in set(oa) & set(ob):
         # same number of owned instances but different owners; an elided repeat ("his coat" ->
-        # "his") changes the count and is not a trade
-        if sum(oa[noun].values()) == sum(ob[noun].values()) and oa[noun] != ob[noun]:
+        # "his") changes the count and is not a trade, nor is a real merge to "their"/"our"
+        if sum(oa[noun].values()) == sum(ob[noun].values()) and oa[noun] != ob[noun] and not (
+                merge and set(ob[noun]) <= {"3p", "1p"}):
             return True
     ra = Counter(_PRONOUN_PERSON[w] for w in words_a if w in _REFLEXIVES)
     rb = Counter(_PRONOUN_PERSON[w] for w in words_b if w in _REFLEXIVES)
@@ -870,7 +935,7 @@ def _quote_attribution(text: str, known: set[str]) -> dict[tuple[str, int], froz
     actors = []
     for m in _WORD_RE.finditer(narr):
         lw = re.sub(r"['’](?:s|m|ve|d|ll|re)$", "", m.group(0)).lower()
-        if lw in names or lw in _SUBJ_PRONOUNS:
+        if lw in names or lw in _SUBJ_PRONOUNS or lw in {"i", "we"}:
             actors.append((m.start(), lw))
     sents = sentence_spans(text)
     out: dict[tuple[str, int], frozenset[str]] = {}
@@ -897,6 +962,8 @@ def _attribution_changed(original: str, proposed: str, known: set[str]) -> bool:
 def _same_speaker(x: frozenset[str], y: frozenset[str]) -> bool:
     if x & y:
         return True
+    if (x | y) & {"i", "we"}:
+        return False  # the narrator is never "she" or a named character
     # "Lydia said" -> "she said": a pronoun can stand for the same named speaker.
     return bool((x | y) & _SUBJ_PRONOUNS) and not (x - _SUBJ_PRONOUNS and y - _SUBJ_PRONOUNS)
 
@@ -908,7 +975,10 @@ def _sentence_tense_flip(original: str, proposed: str) -> bool:
         return False
     pa, ra = _tense_profile(a_side)
     pb, rb = _tense_profile(b_side)
-    return (pa >= 1 and ra == 0 and rb >= 1 and pb == 0) or (ra >= 1 and pa == 0 and pb >= 1 and rb == 0)
+    # Past narration that gains present-tense verbs flips even when one matrix verb stays past
+    # ("He knew the gate leaked" -> "He knew the gate leaks"); present narration may hold a
+    # remembered past, so that direction needs the whole sentence to move.
+    return (pa >= 1 and ra == 0 and rb >= 1) or (ra >= 1 and pa == 0 and pb >= 1 and rb == 0)
 
 
 def _tokens(text: str) -> set[str]:

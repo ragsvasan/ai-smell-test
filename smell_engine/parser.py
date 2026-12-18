@@ -373,6 +373,11 @@ _HEADNOTE_MARK_RE = re.compile(
     r"^\s*(?:[⛔⭐⚠✅❌️\s]*\*\*[^*\n]+\*\*|[⛔⭐⚠✅❌])|^\s*[A-Z][\w'’-]*(?:\s[\w'’-]+)?:\s", re.M)
 
 
+# "*Don't look back,* I thought" / "Clara whispered": a capitalised speaker then a tag verb.
+_STORY_TAG_RE = re.compile(r"(?:I|[A-Z][\w'’-]+)\s+(?:thought|wondered|asked|said|whispered|muttered|told|"
+                           r"reminded|murmured|repeated|replied|called|shouted|added|answered)\b")
+
+
 def _has_headnote_marker(block: str) -> bool:
     """Craft notes carry a marker: a bold label, an emoji flag, a `Label:` line, or an italic
     note of six or more words. Story text (even italic thought) carries none of these.
@@ -388,7 +393,10 @@ def _has_headnote_marker(block: str) -> bool:
             # A whole-paragraph italic note, or a long italic note; never an italic phrase that
             # opens a line of story ("*Don't look back at the house,* she thought, and turned."):
             # story text continues after the closing mark with a tag or a lowercase clause.
-            continues_as_story = bool(rest) and (rest[0] in ",;—–" or rest[0].islower())
+            # (a craft note ends in a period; a thought ends "...house,*" / "?*" / "—*")
+            continues_as_story = bool(rest) and (rest[0] in ",;—–" or rest[0].islower()
+                                                 or inner.rstrip()[-1:] in {",", "?", "!", "—", "–", "…"}
+                                                 or bool(_STORY_TAG_RE.match(rest)))
             if (len(inner.split()) >= 6 and not continues_as_story) or para.rstrip(".").endswith(para[0]):
                 return True
     return False

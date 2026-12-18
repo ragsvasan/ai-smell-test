@@ -645,15 +645,32 @@ def verify_rewrite(
         # author sees the cut struck through with this note and decides. Summary counts in words
         # ("two sisters, one house") are restatement; a name or a figure ("Clara", "1942") the
         # cut erases from the whole scene stays a block.
-        elsewhere = (scene_text.replace(para.text, " ") + " " + proposed_clean).lower()
+        elsewhere_raw = scene_text.replace(para.text, " ") + " " + proposed_clean
+        elsewhere = elsewhere_raw.lower()
+
+        def _named_elsewhere(name: str) -> bool:
+            # A name counts only capitalised: "Smoke rose" never names Rose. A name that is also an
+            # ordinary word in this scene ("rose", "will") must be capitalised mid-sentence, since
+            # a sentence-initial "Will" may be the verb.
+            hits = list(re.finditer(rf"\b{re.escape(name)}\b", elsewhere_raw, re.IGNORECASE))
+            homograph = any(m.group(0)[:1].islower() for m in hits)
+            for m in hits:
+                if not m.group(0)[:1].isupper():
+                    continue
+                before = elsewhere_raw[:m.start()].rstrip(" \t\"'“‘(")
+                if not homograph or (before and before[-1] not in ".!?\n"):
+                    return True
+            return False
 
         def _restated(h: str) -> bool:
             items = [x.strip() for x in h.split(":", 1)[-1].split(",") if x.strip()]
             # Only the smallest summary counts ("two sisters, one house") are restatement by default;
             # any other number ("the twelve ledgers") must still appear in the scene.
+            if h.startswith("Name"):
+                return bool(items) and all(_named_elsewhere(x) for x in items)
             return bool(items) and all(
-                (h.startswith("Number") and x.lower() in _SUMMARY_COUNTS)
-                or re.search(rf"\b{re.escape(x.lower())}\b", elsewhere) for x in items)
+                x.lower() in _SUMMARY_COUNTS or re.search(rf"\b{re.escape(x.lower())}\b", elsewhere)
+                for x in items)
 
         moved = [h for h in fid["hard"] if h.startswith(("Number(s) dropped", "Name(s) dropped")) and _restated(h)]
         fid["hard"] = [h for h in fid["hard"] if h not in moved]

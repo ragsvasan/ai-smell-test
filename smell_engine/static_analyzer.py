@@ -340,6 +340,22 @@ PIVOT_FAMILY = {"fiction_dash_antithesis", "fiction_soft_dash_negation", "nf_das
 PIVOT_COMPANIONS = {"binary_symmetry", "antithesis_framing"}
 
 
+def recompute_candidate(pr: dict[str, Any]) -> None:
+    """Re-derive has_defect / shape_signal_count / repeated_shape / is_candidate from the
+    paragraph's live findings and notes; every site that adds or rules out a finding calls it."""
+    live = [f for f in pr.get("findings", []) if not f.get("ruled_voice")]
+    shapes = ({f["rule_id"] for f in live if f.get("tier") == "shape" and f.get("category") != "closer"}
+              | {n.get("code") for n in pr.get("structural_notes", [])})
+    # Every scene ends somewhere, so one closer shape is ordinary; two different closer shapes on
+    # the same ending paragraph count as one more signal toward the cluster.
+    if len({f["rule_id"] for f in live if f.get("tier") == "shape" and f.get("category") == "closer"}) >= 2:
+        shapes.add("closer_cluster")
+    pr["has_defect"] = any(f.get("severity") in {"severe", "structural"} for f in live)
+    pr["shape_signal_count"] = len(shapes)
+    pr["repeated_shape"] = repeated_shape_signal(live)
+    pr["is_candidate"] = pr["has_defect"] or len(shapes) >= 3 or pr["repeated_shape"]
+
+
 def repeated_shape_signal(findings: list[dict[str, Any]]) -> bool:
     """One high-signal shape (or the pivot family) repeated past its threshold (live findings only)."""
     counts = Counter(f["rule_id"] for f in findings if f.get("tier") == "shape" and not f.get("ruled_voice"))
@@ -1066,13 +1082,11 @@ def analyze_manuscript(
             if not closer_hits:
                 continue
             pr = para_results[last_p.id]
-            occupied = [(f["start"], f["end"]) for f in pr["findings"]]
             added_here = 0
             for h in closer_hits:
                 h = dict(h)
                 h["tier"] = "defect" if h["severity"] in {"severe", "structural"} else "shape"
                 pr["findings"].append(h)
-                occupied.append((h["start"], h["end"]))
                 added_here += 1
                 if h["severity"] == "severe":
                     pr["metrics"]["severe"] += 1
@@ -1088,9 +1102,7 @@ def analyze_manuscript(
                 pr["priority_score"] = min(
                     100, pr["priority_score"] + defects_here * (18 if is_ch_end else 12) + (added_here - defects_here) * 4
                 )
-                if defects_here:
-                    pr["has_defect"] = True
-                    pr["is_candidate"] = True
+                recompute_candidate(pr)  # closer shapes count toward the 3-shape cluster too
                 if is_ch_end:
                     chapter_flagged = True
         if chapter_flagged:
@@ -1144,13 +1156,7 @@ def analyze_manuscript(
                     "label": f"Repeated opener across scene ({', '.join(tic_words[:3])})",
                     "detail": "The same opener recurs across multiple paragraphs in this scene.",
                 })
-                shapes = (
-                    {f["rule_id"] for f in pr["findings"] if f["tier"] == "shape"}
-                    | {n["code"] for n in pr["structural_notes"]}
-                )
-                pr["shape_signal_count"] = len(shapes)
-                pr["repeated_shape"] = repeated_shape_signal(pr["findings"])
-                pr["is_candidate"] = pr["has_defect"] or len(shapes) >= 3 or pr["repeated_shape"]
+                recompute_candidate(pr)
 
     # Aggregate scene & chapter metrics
     burst_min = float(profile.thresholds.get("burstiness_std_dev_min", 3.8))

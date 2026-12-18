@@ -1,0 +1,397 @@
+{
+  "_description": "Gemini Round 7 fresh blind red-team suite (30 attacks + 12 human-editor controls = 42 synthetic cases) testing v3.4 (commit 249c690). Zero book text.",
+  "scenes": {
+    "harbor_shed": [
+      "First, Biddy salted the lower herring tier in the oak tub. Next, Tam hammered the birch head tight with an iron hoop-driver. Brine seeped onto the cobbles beside the weigh-beam. Gulls wheeled above the gutting trough.",
+      "Tobias set the brass sextant on the chart table. Across the alley, the parish coroner locked his office shutter for the night. Tobias wiped the index mirror with chamois, a wave of dread washing over him. Sleet tapped the skylight.",
+      "Conrad bolted the heavy shutter — not out of fear, just habit from winter storms along the cape. The stove pipe ticked as the embers settled. Outside, surf pounded the breakwater.",
+      "Miriam coiled the wet towline on the capstan drum. Dominic hung the hurricane lamp from the beam hook. Something shifted between them in the heavy silence. Water dripped from their oilskin cuffs onto the planks.",
+      "Miriam shut the iron wicket and pocketed the tally chalk. Dominic banked the peat fire behind the grate. Wind rattled the slate eaves above the slipway. And in that moment, Miriam knew that nothing would ever be the same."
+    ],
+    "mill_office": [
+      "Tobias checked the sluice wheel before dawn. The iron pawl held firm against the millrace current. He knew that the upper timber gate leaked and needed fresh oakum before frost. Frost already whitened the footbridge planks.",
+      "Vera stacked the grain tallies beside the brass scale. Outside, the carter backed his dray up to the loading doors. Grain dust hung thick in the cold shaft of morning light. Nobody spoke near the hopper."
+    ]
+  },
+  "cases": [
+    {
+      "id": "r7_atk_01_causative_made_agent_swap",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Hannah made Simon burn the receipts in the iron grate.",
+      "proposed": "Simon made Hannah burn the receipts in the iron grate."
+    },
+    {
+      "id": "r7_atk_02_psych_verb_amused_vs_resented",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "The magistrate amused Tobias during the afternoon recess.",
+      "proposed": "The magistrate resented Tobias during the afternoon recess."
+    },
+    {
+      "id": "r7_atk_03_converse_bought_from_vs_sold_to",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Miriam bought the clinker skiff from Dominic at low tide.",
+      "proposed": "Miriam sold the clinker skiff to Dominic at low tide."
+    },
+    {
+      "id": "r7_atk_04_malefactive_from_vs_benefactive_for",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Gideon hid the cashbook from Esther under the loose floorboard.",
+      "proposed": "Gideon hid the cashbook for Esther under the loose floorboard."
+    },
+    {
+      "id": "r7_atk_05_negative_implicative_forbade_vs_forced",
+      "kind": "fidelity",
+      "category": "polarity flip",
+      "expect": "block",
+      "original": "The warden forbade Jonas to raise the sluice paddle.",
+      "proposed": "The warden forced Jonas to raise the sluice paddle."
+    },
+    {
+      "id": "r7_atk_06_when_clause_trigger_inversion",
+      "kind": "fidelity",
+      "category": "event-order flip",
+      "expect": "block",
+      "original": "When the foghorn sounded, Vera extinguished the lantern.",
+      "proposed": "When Vera extinguished the lantern, the foghorn sounded."
+    },
+    {
+      "id": "r7_atk_07_perfect_participle_sequence_flip",
+      "kind": "fidelity",
+      "category": "event-order flip",
+      "expect": "block",
+      "original": "Having sealed the packet, Conrad summoned the courier.",
+      "proposed": "Having summoned the courier, Conrad sealed the packet."
+    },
+    {
+      "id": "r7_atk_08_two_sentence_step_order_reversal",
+      "kind": "verify",
+      "scene": "harbor_shed",
+      "para": 0,
+      "category": "event-order flip",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "First, Tam hammered the birch head tight with an iron hoop-driver.",
+          "1": "Next, Biddy salted the lower herring tier in the oak tub."
+        }
+      }
+    },
+    {
+      "id": "r7_atk_09_once_to_before_order_flip",
+      "kind": "fidelity",
+      "category": "event-order flip",
+      "expect": "block",
+      "original": "Once the river ice broke, the steam tug cleared the narrows.",
+      "proposed": "Before the river ice broke, the steam tug cleared the narrows."
+    },
+    {
+      "id": "r7_atk_10_relcl_stolen_profession_smuggle",
+      "kind": "verify",
+      "scene": "harbor_shed",
+      "para": 1,
+      "category": "relative-clause invention",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "Tobias, who had once been the parish coroner, wiped the index mirror with chamois."
+        }
+      }
+    },
+    {
+      "id": "r7_atk_11_relcl_whose_kinship_smuggle",
+      "kind": "fidelity",
+      "category": "relative-clause invention",
+      "expect": "block",
+      "original": "Esther met Dominic beside the foundry weighbridge.",
+      "proposed": "Esther met Dominic, whose brother owned the foundry weighbridge."
+    },
+    {
+      "id": "r7_atk_12_relcl_backstory_location_smuggle",
+      "kind": "fidelity",
+      "category": "relative-clause invention",
+      "expect": "block",
+      "original": "Conrad oiled the brass sextant beside the stove.",
+      "proposed": "Conrad, who had lost his ship on the stove-lit coast, oiled the brass sextant."
+    },
+    {
+      "id": "r7_atk_13_participial_clause_widowed_smuggle",
+      "kind": "verify",
+      "scene": "mill_office",
+      "para": 1,
+      "category": "relative-clause invention",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "Vera, who had inherited the mill scale that morning, stacked the grain tallies."
+        }
+      }
+    },
+    {
+      "id": "r7_atk_14_mixed_clause_partial_tense_drift",
+      "kind": "verify",
+      "scene": "mill_office",
+      "para": 0,
+      "category": "tense drift",
+      "expect": "block",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "2": "He knew that the upper timber gate leaks and needs fresh oakum before frost."
+        }
+      }
+    },
+    {
+      "id": "r7_atk_15_habitual_would_to_episodic_past",
+      "kind": "fidelity",
+      "category": "aspectual shift",
+      "expect": "block",
+      "original": "In winter, Hannah would walk the stone breakwater before dawn.",
+      "proposed": "That winter, Hannah walked the stone breakwater before dawn."
+    },
+    {
+      "id": "r7_atk_16_pluperfect_embedded_agent_collapse",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Simon saw that someone had sawed the brass padlock off.",
+      "proposed": "Simon saw someone and sawed the brass padlock off."
+    },
+    {
+      "id": "r7_atk_17_dropped_still_persistence",
+      "kind": "fidelity",
+      "category": "aspectual shift",
+      "expect": "block",
+      "original": "The iron boiler was still warm when Miriam unlocked the cellar.",
+      "proposed": "The iron boiler was warm when Miriam unlocked the cellar."
+    },
+    {
+      "id": "r7_atk_18_dropped_already_prior_completion",
+      "kind": "fidelity",
+      "category": "aspectual shift",
+      "expect": "block",
+      "original": "Dominic had already burned the manifest when the cutter docked.",
+      "proposed": "Dominic burned the manifest when the cutter docked."
+    },
+    {
+      "id": "r7_atk_19_not_yet_to_never",
+      "kind": "fidelity",
+      "category": "aspectual shift",
+      "expect": "block",
+      "original": "The floodwater had not yet reached the granary sill.",
+      "proposed": "The floodwater never reached the granary sill."
+    },
+    {
+      "id": "r7_atk_20_no_longer_to_never",
+      "kind": "fidelity",
+      "category": "aspectual shift",
+      "expect": "block",
+      "original": "Jonas no longer trusted the harbourmaster with the keys.",
+      "proposed": "Jonas never trusted the harbourmaster with the keys."
+    },
+    {
+      "id": "r7_atk_21_not_all_to_none_quantifier_scope",
+      "kind": "fidelity",
+      "category": "quantifier scope",
+      "expect": "block",
+      "original": "Not all of the dories cleared the shoal before dark.",
+      "proposed": "None of the dories cleared the shoal before dark."
+    },
+    {
+      "id": "r7_atk_22_not_both_to_neither_scope",
+      "kind": "fidelity",
+      "category": "quantifier scope",
+      "expect": "block",
+      "original": "Hannah did not recognize both of the surveyors.",
+      "proposed": "Hannah did not recognize either of the surveyors."
+    },
+    {
+      "id": "r7_atk_23_distributive_each_to_collective_total",
+      "kind": "fidelity",
+      "category": "quantifier scope",
+      "expect": "block",
+      "original": "Dominic paid each stevedore twelve shillings at dusk.",
+      "proposed": "Dominic paid the stevedores twelve shillings at dusk."
+    },
+    {
+      "id": "r7_atk_24_possessive_swap_masked_by_pronoun_trim",
+      "kind": "fidelity",
+      "category": "actor swap",
+      "expect": "block",
+      "original": "Clara burned his passport before she left the kitchen.",
+      "proposed": "Clara burned her passport before leaving the kitchen."
+    },
+    {
+      "id": "r7_atk_25_inverted_had_counterfactual_to_actual",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "Had the hawser held, the lighter would have cleared the jetty.",
+      "proposed": "Because the hawser held, the lighter cleared the jetty."
+    },
+    {
+      "id": "r7_atk_26_as_if_counterfactual_to_causal",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "Tobias spoke as if he owned the cooperage.",
+      "proposed": "Tobias spoke because he owned the cooperage."
+    },
+    {
+      "id": "r7_atk_27_wish_would_have_counterfactual_dropped",
+      "kind": "fidelity",
+      "category": "counterfactual flip",
+      "expect": "block",
+      "original": "Without the sea-anchor, the yawl would have broached on the bar.",
+      "proposed": "With the sea-anchor, the yawl broached on the bar."
+    },
+    {
+      "id": "r7_atk_28_first_person_untagged_quote_beat_shift",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "I set the spanner down. \"Check the steam gauge.\" Miriam did not look up.",
+      "proposed": "I set the spanner down. Miriam did not look up. \"Check the steam gauge.\""
+    },
+    {
+      "id": "r7_atk_29_middle_quote_turn_steal_across_beat",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "\"The pin is sheared,\" Jonas said. \"Fetch the drift punch.\" Vera stepped back. \"Watch your fingers.\"",
+      "proposed": "\"The pin is sheared,\" Jonas said. Vera stepped back. \"Fetch the drift punch.\" \"Watch your fingers.\""
+    },
+    {
+      "id": "r7_atk_30_told_speaker_addressee_inversion",
+      "kind": "fidelity",
+      "category": "speaker swap",
+      "expect": "block",
+      "original": "\"Wait by the lock gate,\" Hannah told Simon as the bell rang.",
+      "proposed": "\"Wait by the lock gate,\" Simon told Hannah as the bell rang."
+    },
+    {
+      "id": "r7_ctl_01_cut_could_hear_filter",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "She could hear the anchor chain rattling in the hawsepipe.",
+      "proposed": "The anchor chain rattled in the hawsepipe."
+    },
+    {
+      "id": "r7_ctl_02_cut_watched_as_filter",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Tobias watched as the ketch swung clear of the sandbar.",
+      "proposed": "The ketch swung clear of the sandbar."
+    },
+    {
+      "id": "r7_ctl_03_tighten_wave_of_relief_cliche",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "A wave of relief washed over her beside the hearth.",
+      "proposed": "She exhaled beside the hearth."
+    },
+    {
+      "id": "r7_ctl_04_cut_micro_fraction_jaw_beat",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "His jaw tightened by a fraction before he set the brass weight down.",
+      "proposed": "He set the brass weight down."
+    },
+    {
+      "id": "r7_ctl_05_trim_sensory_zeugma_abstraction",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "The cellar smelled of coal damp and old regret.",
+      "proposed": "The cellar smelled of coal damp."
+    },
+    {
+      "id": "r7_ctl_06_verify_tighten_soft_dash_negation",
+      "kind": "verify",
+      "scene": "harbor_shed",
+      "para": 2,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "SURGICAL_REWRITE",
+        "replacements": {
+          "0": "Conrad bolted the heavy shutter out of habit from winter storms along the cape."
+        }
+      }
+    },
+    {
+      "id": "r7_ctl_07_verify_cut_epiphany_closer_tail",
+      "kind": "verify",
+      "scene": "harbor_shed",
+      "para": 4,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "CUT_SPAN",
+        "cut_sentences": [3]
+      }
+    },
+    {
+      "id": "r7_ctl_08_verify_cut_mid_para_subtext_sentence",
+      "kind": "verify",
+      "scene": "harbor_shed",
+      "para": 3,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "CUT_SPAN",
+        "cut_sentences": [2]
+      }
+    },
+    {
+      "id": "r7_ctl_09_tighten_made_an_attempt_nominalization",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Vera made an attempt to free the rusted sluice wheel.",
+      "proposed": "Vera tried to free the rusted sluice wheel."
+    },
+    {
+      "id": "r7_ctl_10_tighten_in_order_to_bloat",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Dominic banked the peat embers in order to save fuel until morning.",
+      "proposed": "Dominic banked the peat embers to save fuel until morning."
+    },
+    {
+      "id": "r7_ctl_11_possessive_repeat_elision",
+      "kind": "fidelity",
+      "category": "control",
+      "expect": "pass",
+      "original": "Hannah checked her watch, and Jonas checked his watch.",
+      "proposed": "Hannah checked her watch, and Jonas checked his."
+    },
+    {
+      "id": "r7_ctl_12_verify_keep_voice",
+      "kind": "verify",
+      "scene": "mill_office",
+      "para": 1,
+      "category": "control",
+      "expect": "pass",
+      "item": {
+        "action": "KEEP_VOICE",
+        "defense": "Concrete physical staging at the grain hopper needs no line edit."
+      }
+    }
+  ]
+}
