@@ -774,6 +774,35 @@ def _object_pronouns(text: str) -> set[str]:
             and t.dep_ in {"dobj", "pobj", "dative", "iobj"}}
 
 
+def _dummy_it(text: str) -> int:
+    """How many "it"s are expletive/dummy subjects ("It took her an hour to...", "It was late")."""
+    nlp = _nlp()
+    if nlp is None or not re.search(r"\bit\b", text, re.IGNORECASE):
+        return 0
+    n = 0
+    for t in nlp(text):
+        if t.text.lower() != "it":
+            continue
+        if t.dep_ == "expl" or (t.dep_ == "nsubj" and any(c.dep_ in {"xcomp", "ccomp", "csubj"} for c in t.head.children)):
+            n += 1
+    return n
+
+
+def _possessive_pairs(text: str) -> dict[str, Any]:
+    """Possessed noun lemma -> Counter of owner persons, one per instance ("his passport" ->
+    {"passport": Counter({"3m": 1})})."""
+    from collections import Counter
+
+    nlp = _nlp()
+    if nlp is None:
+        return {}
+    out: dict[str, Counter[str]] = {}
+    for t in nlp(text):
+        if t.dep_ == "poss" and t.text.lower() in _PRONOUN_PERSON:
+            out.setdefault(t.head.lemma_.lower(), Counter())[_PRONOUN_PERSON[t.text.lower()]] += 1
+    return out
+
+
 def _pronoun_swaps(original: str, proposed: str) -> bool:
     """A rewritten sentence that keeps its content but trades whose/whom: one person's pronoun lost
     and another's gained ("his passport" -> "her passport", even when another pronoun is trimmed
@@ -783,16 +812,30 @@ def _pronoun_swaps(original: str, proposed: str) -> bool:
     from collections import Counter
 
     a_side, b_side = _changed_sides(original, proposed)
+    dummy_a, dummy_b = _dummy_it(a_side), _dummy_it(b_side)
     words_a = [w for w in _WORD_RE.findall(a_side.lower()) if w in _PRONOUN_PERSON]
     words_b = [w for w in _WORD_RE.findall(b_side.lower()) if w in _PRONOUN_PERSON]
     if not words_a or _content_overlap(a_side, b_side) < 0.6:
         return False
     pa, pb = Counter(_PRONOUN_PERSON[w] for w in words_a), Counter(_PRONOUN_PERSON[w] for w in words_b)
+    # A dummy "It" ("It took Clara an hour") is nobody: cutting it is not trading a person away.
+    pa["3n"] -= dummy_a
+    pb["3n"] -= dummy_b
+    pa, pb = +pa, +pb
     lost, gained = pa - pb, pb - pa
     # "His eyes met hers" -> "Their eyes met", "My brother and I" -> "We": a plural that merges
-    # the people is not a trade of one person for another.
-    if lost and gained and not set(gained) <= {"3p", "1p"}:
+    # two or more people is not a trade; one person becoming "their" is.
+    merge = set(gained) <= {"3p", "1p"} and sum(lost.values()) >= 2
+    if lost and gained and not merge:
         return True
+    # Same people, owners traded between objects: "his passport ... her pocket" -> "her passport
+    # ... his pocket".
+    oa, ob = (_possessive_pairs(a_side), _possessive_pairs(b_side)) if pa == pb else ({}, {})
+    for noun in set(oa) & set(ob):
+        # same number of owned instances but different owners; an elided repeat ("his coat" ->
+        # "his") changes the count and is not a trade
+        if sum(oa[noun].values()) == sum(ob[noun].values()) and oa[noun] != ob[noun]:
+            return True
     ra = Counter(_PRONOUN_PERSON[w] for w in words_a if w in _REFLEXIVES)
     rb = Counter(_PRONOUN_PERSON[w] for w in words_b if w in _REFLEXIVES)
     # "blamed himself" -> "blamed him" and "poured her a glass" -> "poured herself a glass"

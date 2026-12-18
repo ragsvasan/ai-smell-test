@@ -491,5 +491,112 @@ class Panel5bTests(unittest.TestCase):
                          {0: 0, 1: 1, 3: 3})
 
 
+class Round6Tests(unittest.TestCase):
+    """Gemini review of 31d1cb0 (2026-12-17)."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+
+    @unittest.skipUnless(HAVE_SPACY, "spaCy needed")
+    def test_possessive_head_swap_blocks_and_pleonastic_it_trim_passes(self) -> None:
+        for o, p in [("Clara quietly slipped his passport into her coat pocket.",
+                      "Clara slipped her passport into his coat pocket."),
+                     ("Clara quietly stacked my letters beside his ledger on the desk.",
+                      "Clara stacked his letters beside my ledger on the desk."),
+                     ("Clara burned his passport in the stove.", "Clara burned their passport in the stove.")]:
+            self.assertTrue([h for h in _strict(o, p) if "a pronoun was swapped" in h], (o, p))
+        self.assertFalse([h for h in _strict("It took Clara an hour to balance the coal ledger.",
+                                             "Balancing her coal ledger took Clara an hour.") if "Who-does-what" in h])
+        # plural merge of two people still passes
+        self.assertFalse(_pronoun_swaps("His eyes met hers across the crowded room.",
+                                        "Their eyes met across the crowded room."))
+
+    def test_closer_cut_unique_spelled_number_stays_hard_failure(self) -> None:
+        body = ("The rain stopped against the window. The harbor lamps went out one by one along the wall. "
+                "Somebody upstairs dragged a chair across the floor and then the house was quiet.")
+        closer = "That was the winter she burned the twelve ledgers for good."
+        ver = VerifierCapTests._closer_case(self, body, closer, "The bells rang until dark.")
+        self.assertTrue([h for h in ver["hard_failures"] if h.startswith("Number(s) dropped")], ver["hard_failures"])
+
+    @unittest.skipUnless(HAVE_SPACY, "spaCy needed")
+    def test_mid_scene_gloss_with_past_thought_parenthetical_fires(self) -> None:
+        from smell_engine.modern_tells import detect_modern_tells
+        for t in ["Mateo uncapped his pen. Every port ledger, Nadia realized while turning the sheet, is only a polite fiction.",
+                  "He set the last line of type. The shop was cold. Printers who set type by hand learn that every letter has a weight."]:
+            self.assertIn("fiction_thesis_gloss", [h["rule_id"] for h in detect_modern_tells(t)], t)
+        for t in ["She closed the shop at six. Every evening the street emptied.",
+                  "He watched the boats come in. The boats are older than the harbor."]:
+            self.assertNotIn("fiction_thesis_gloss", [h["rule_id"] for h in detect_modern_tells(t)], t)
+
+    def test_mixed_dash_antithesis_and_soft_dash_negation_queues_paragraph(self) -> None:
+        from smell_engine.static_analyzer import repeated_shape_signal
+        f = lambda r: {"rule_id": r, "tier": "shape"}  # noqa: E731
+        self.assertTrue(repeated_shape_signal([f("fiction_dash_antithesis"), f("fiction_soft_dash_negation")]))
+        self.assertFalse(repeated_shape_signal([f("fiction_dash_antithesis"), f("fiction_staccato_negation")]))
+        self.assertFalse(repeated_shape_signal([f("fiction_dash_antithesis")]))
+
+    def test_regression_saved_manuscript_source_counts_as_own_source(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        (root / "manuscript").mkdir()
+        (root / "manuscript" / "ch01.md").write_text("# One\n\nText.\n", encoding="utf-8")
+        child = root / "extra"
+        (child / "manuscript").mkdir(parents=True)
+        (child / "manuscript" / "ch01.md").write_text("# One\n\nText.\n", encoding="utf-8")
+        (child / "full-manuscript.md").write_text("# One\n\nText.\n", encoding="utf-8")
+        with self.assertRaises(SourceAmbiguityError):
+            resolve_sources(root)
+        self.assertEqual(resolve_sources(root, "manuscript").mode, "manuscript")
+        (root / ".ai-smell").mkdir()
+        (root / ".ai-smell" / "source.json").write_text('{"source": "manuscript"}', encoding="utf-8")
+        self.assertEqual(resolve_sources(root).mode, "manuscript")  # the saved choice, no flag
+
+
+class Round6PanelTests(unittest.TestCase):
+    @unittest.skipUnless(HAVE_SPACY, "spaCy needed")
+    def test_regression_possessive_noun_elision_not_a_pronoun_swap(self) -> None:
+        for o, p in [("She took her coat and he took his coat.", "She took her coat and he took his."),
+                     ("Her voice was low, and his voice was lower.", "Her voice was low, and his was lower."),
+                     ("She counted her coins, then he counted his coins.", "She counted her coins, then he counted his."),
+                     ("I washed my hands and she washed her hands.", "I washed my hands and she washed hers."),
+                     ("He took her hand in his hand.", "He took her hand in his."),
+                     ("Her eyes met his eyes.", "Her eyes met his.")]:
+            self.assertFalse(_pronoun_swaps(o, p), (o, p))
+        for o, p in [("Clara quietly slipped his passport into her coat pocket.",
+                      "Clara slipped her passport into his coat pocket."),
+                     ("He quietly put her hat on his head.", "He put his hat on her head."),
+                     ("Clara quietly stacked my letters beside his ledger on the desk.",
+                      "Clara stacked his letters beside my ledger on the desk.")]:
+            self.assertTrue(_pronoun_swaps(o, p), (o, p))
+
+    @unittest.skipUnless(HAVE_SPACY, "spaCy needed")
+    def test_regression_gloss_ignores_past_modal_and_didnt_narration(self) -> None:
+        from smell_engine.modern_tells import detect_modern_tells
+        for t in ["Tomas stared at the empty quay. Most men didn't stay.",
+                  "He watched the crowd leave. Most people didn't look back.",
+                  "She counted the faces at the funeral. Some people wouldn't meet her eyes.",
+                  "Clara waited at the station. Most men would stop and stare.",
+                  "She walks to the window, tired. Every window in the house is dark.",
+                  "I count the hundred steps to the harbor. No boat leaves before dawn."]:
+            self.assertNotIn("fiction_thesis_gloss", [h["rule_id"] for h in detect_modern_tells(t)], t)
+        self.assertIn("fiction_thesis_gloss", [h["rule_id"] for h in detect_modern_tells(
+            "The ferry was late. Every boat leaves at nine.")])
+
+    def test_regression_pivot_family_queues_paragraph_via_analyzer(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        mixed = ("It wasn't anger — it was fatigue, the kind that settles in the joints. She kept the house — not "
+                 "for the memories, just for the view of the water.")
+        book, ms, prof, rep, para = _book(tmp, mixed)
+        pr = rep["paragraphs"][para.id]
+        self.assertTrue(pr["repeated_shape"], [f["rule_id"] for f in pr["findings"]])
+        self.assertTrue(pr["is_candidate"])
+        book = tmp / "nf.md"
+        book.write_text("# One\n\nThe study found that exercise helps not only the heart but also the mind. "
+                        "Participants reported not just better sleep but better moods.\n\nOk.\n", encoding="utf-8")
+        ms = parse_manuscript(book)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rep = analyze_manuscript(ms, load_profile("nonfiction"))
+        self.assertFalse(rep["paragraphs"][ms.paragraphs[0].id].get("repeated_shape"))
+
+
 if __name__ == "__main__":
     unittest.main()

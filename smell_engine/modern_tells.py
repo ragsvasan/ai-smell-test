@@ -113,6 +113,9 @@ _GLOSS_FRAME_RE = re.compile(
     r"|^there\s+is\s+no\s+\w+\s+like\b",
     re.IGNORECASE,
 )
+_THOUGHT_TAG_RE = re.compile(
+    r",\s+(?:[A-Z][\w'’-]+|he|she|they|I|we)\s+(?:realized|realised|thought|reflected|knew|decided|understood|"
+    r"supposed|figured|mused|considered|remembered|suspected|noted|guessed)\b[^,]{0,40},")
 _PAST_RE = re.compile(r"\b(?:\w{3,}ed|was|were|had|did|said|went|came|saw|knew|felt|told|took|left|stood|sat)\b",
                       re.IGNORECASE)
 _GENERIC_DETS = {"some", "every", "no", "all", "most", "any"}
@@ -168,9 +171,13 @@ def _generic_gloss(text: str) -> tuple[int, int] | None:
     if len(sents) < 2:
         return None
     start, end, sent = sents[-1]
+    span_start, span_end = start, end
     speech = dialogue_spans(text)
     if speech and inside_spans(start, end, speech):
         return None
+    # A past-tense thought tag inside the moral (", Nadia realized while turning the sheet,") is
+    # narration around the claim, not part of it: judge the claim without it.
+    sent = _THOUGHT_TAG_RE.sub("", sent)
     words = sent.split()
     if not 4 <= len(words) <= 22:
         return None
@@ -179,12 +186,15 @@ def _generic_gloss(text: str) -> tuple[int, int] | None:
     # Cheap lexical gate before any parse: a generic subject up front, no past tense in the
     # sentence, and a past-tense paragraph before it. Ordinary paragraphs never reach spaCy.
     head = [w.lower().strip("\"'“‘,") for w in words[:2]]
-    if not (head[0] in _GENERIC_DETS or head[0] in _ABSTRACT_SUBJECTS
+    bare_plural_who = len(head) > 1 and head[1] == "who" and head[0].endswith("s") and not head[0].endswith("ss")
+    if not (head[0] in _GENERIC_DETS or head[0] in _ABSTRACT_SUBJECTS or bare_plural_who
             or (len(head) > 1 and head[1] in _ABSTRACT_SUBJECTS and head[0] in {"old", "new", "real", "true"})):
         return None
-    if _PAST_RE.search(sent):
+    # (the relative clause of "Printers who set type ... learn" may be past; the claim may not)
+    if _PAST_RE.search(re.sub(r"^\S+\s+who\s+[^,]*?(?=\s+(?:learn|know|come|find|understand|discover)\b)", "", sent)
+                       if bare_plural_who else sent):
         return None
-    if len(_PAST_RE.findall(text[:start])) < 2:
+    if not _PAST_RE.search(text[:start]):
         return None
     from .fidelity import _nlp
 
@@ -193,14 +203,21 @@ def _generic_gloss(text: str) -> tuple[int, int] | None:
         return None
     last = nlp(sent)
     root = next((t for t in last if t.dep_ == "ROOT"), None)
-    if root is None or root.tag_ not in {"VBZ", "VBP"}:
+    if root is None or root.tag_ not in {"VBZ", "VBP", "VB"}:
         return None
     subj = next((c for c in root.children if c.dep_ in {"nsubj", "nsubjpass"}), None)
     if subj is None or subj.pos_ != "NOUN":
         return None
+    if root.tag_ == "VB" and (subj.tag_ != "NNS" or any(c.dep_ in {"aux", "neg"} for c in root.children)):
+        # a bare VB root counts as present only with a plural subject and no modal/do-support
+        # ("Printers ... learn", never "Most men didn't stay" / "would stop")
+        return None
+    if not any(t.tag_ == "VBD" for t in nlp(text[:start])):
+        return None  # the paragraph before must really be past-tense narration, not "-ed" adjectives
     det = next((c.text.lower() for c in subj.children if c.dep_ == "det"), None)
-    if det in _GENERIC_DETS or (det is None and subj.text.lower() in _ABSTRACT_SUBJECTS):
-        return start, end
+    generic_plural = det is None and subj.tag_ == "NNS" and any(c.dep_ == "relcl" for c in subj.children)
+    if det in _GENERIC_DETS or (det is None and subj.text.lower() in _ABSTRACT_SUBJECTS) or generic_plural:
+        return span_start, span_end
     return None
 
 

@@ -366,6 +366,9 @@ def _scene_context_text(para: Paragraph, manuscript: Manuscript | None) -> tuple
     return para.text, "", False, False
 
 
+_SUMMARY_COUNTS = {"one", "two", "both", "once", "twice"}
+
+
 def verify_rewrite(
     para: Paragraph,
     proposed_text: str,
@@ -646,8 +649,10 @@ def verify_rewrite(
 
         def _restated(h: str) -> bool:
             items = [x.strip() for x in h.split(":", 1)[-1].split(",") if x.strip()]
+            # Only the smallest summary counts ("two sisters, one house") are restatement by default;
+            # any other number ("the twelve ledgers") must still appear in the scene.
             return bool(items) and all(
-                (h.startswith("Number") and x.isalpha())
+                (h.startswith("Number") and x.lower() in _SUMMARY_COUNTS)
                 or re.search(rf"\b{re.escape(x.lower())}\b", elsewhere) for x in items)
 
         moved = [h for h in fid["hard"] if h.startswith(("Number(s) dropped", "Name(s) dropped")) and _restated(h)]

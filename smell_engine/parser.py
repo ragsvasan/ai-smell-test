@@ -262,7 +262,8 @@ def resolve_sources(target: Path, source: str | None = None) -> SourcePlan:
                           and ((c / "notes").is_dir() or (c / "manuscript").is_dir() or _compiled_copies(c)))
                          # a manuscript/-only project with its own compiled copy is a book too
                          or ((c / "manuscript").is_dir() and _compiled_copies(c))))
-    own_source = (target / "drafts").is_dir() or (source == "manuscript" and (target / "manuscript").is_dir())
+    saved_or_given = source or _saved_source(target)  # a saved --source manuscript counts too
+    own_source = (target / "drafts").is_dir() or (saved_or_given == "manuscript" and (target / "manuscript").is_dir())
     if nested and not own_source:
         raise SourceAmbiguityError(
             f"{target} holds {len(nested)} separate projects ({', '.join(nested[:6])}"

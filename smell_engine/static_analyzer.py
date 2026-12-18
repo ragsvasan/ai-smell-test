@@ -331,9 +331,21 @@ def _detect_anaphora_runs(
     return runs
 
 
+# Dash/antithesis pivots count as one family: an LLM pairs "It wasn't X — it was Y" with
+# "— not X, just Y" more often than it repeats one form (staccato voice stays out).
+PIVOT_FAMILY = {"fiction_dash_antithesis", "fiction_soft_dash_negation", "nf_dash_antithesis",
+                "nf_soft_dash_negation"}
+# Plain "not only X but also Y" contrasts are ordinary expository English: they join the family
+# count only alongside a dash pivot, never queue a paragraph on their own.
+PIVOT_COMPANIONS = {"binary_symmetry", "antithesis_framing"}
+
+
 def repeated_shape_signal(findings: list[dict[str, Any]]) -> bool:
-    """One high-signal shape repeated past its threshold (live findings only)."""
+    """One high-signal shape (or the pivot family) repeated past its threshold (live findings only)."""
     counts = Counter(f["rule_id"] for f in findings if f.get("tier") == "shape" and not f.get("ruled_voice"))
+    dash = sum(counts[r] for r in PIVOT_FAMILY)
+    if dash >= 1 and dash + sum(counts[r] for r in PIVOT_COMPANIONS) >= 2:
+        return True
     return any(counts[r] >= n for r, n in REPEAT_SHAPE_THRESHOLDS.items())
 
 
