@@ -362,6 +362,9 @@ def repeated_shape_signal(findings: list[dict[str, Any]]) -> bool:
     dash = sum(counts[r] for r in PIVOT_FAMILY)
     if dash >= 1 and dash + sum(counts[r] for r in PIVOT_COMPANIONS) >= 2:
         return True
+    if any(f.get("rule_id") == "fiction_thesis_gloss" and f.get("strong") and not f.get("ruled_voice")
+           for f in findings):
+        return True  # a parse-confirmed moral about an abstraction is the tell itself
     return any(counts[r] >= n for r, n in REPEAT_SHAPE_THRESHOLDS.items())
 
 
@@ -388,8 +391,11 @@ def analyze_paragraph(
     para: Paragraph,
     profile: LoadedProfile,
     include_soft: bool = False,
+    scene_past: bool | None = None,
 ) -> dict[str, Any]:
-    """Run rule, corpus, and local stylometric checks on a single paragraph."""
+    """Run rule, corpus, and local stylometric checks on a single paragraph.
+
+    `scene_past`: whether the paragraph's scene is past-tense narration (None = unknown)."""
     text = para.text
     findings: list[dict[str, Any]] = []
     occupied: list[tuple[int, int]] = []
@@ -433,7 +439,7 @@ def analyze_paragraph(
             occupied.append((start, end))
 
     # 3b. Modern LLM fiction tells (micro-fraction beats, sensory/abstract zeugma, therapy-speak, gloss)
-    for hit in detect_modern_tells(text, profile_name=profile.name):
+    for hit in detect_modern_tells(text, profile_name=profile.name, scene_past=scene_past):
         start, end = hit["start"], hit["end"]
         if any(s < end and e > start for s, e in occupied):
             continue
@@ -1045,8 +1051,18 @@ def analyze_manuscript(
 ) -> dict[str, Any]:
     """Full manuscript-scale static forensics report."""
     para_results: dict[str, dict[str, Any]] = {}
+    from .modern_tells import scene_is_past
+
+    past_by_scene = {sc.id: scene_is_past([p.text for p in sc.paragraphs])
+                     for ch in manuscript.chapters for sc in ch.scenes}
     for para in manuscript.paragraphs:
-        para_results[para.id] = analyze_paragraph(para, profile, include_soft=include_soft)
+        para_results[para.id] = analyze_paragraph(para, profile, include_soft=include_soft,
+                                                  scene_past=past_by_scene.get(para.scene_id))
+
+    # Book-relative voice outliers (one shape signal, never a defect)
+    from .stylometry import apply_outliers
+
+    apply_outliers(para_results, {p.id: p.text for p in manuscript.paragraphs})
 
     # Cross-chapter echoes
     phrase_echoes, word_echoes, para_echo_map = _detect_cross_chapter_echoes(manuscript, profile)

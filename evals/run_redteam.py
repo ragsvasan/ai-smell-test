@@ -1,6 +1,9 @@
 """Gate 3 — adversarial hallucination & voice red-team over evals/redteam_cases.json.
 
-Usage: python3 evals/run_redteam.py [--json]
+Usage: python3 evals/run_redteam.py [--json] [--cases FILE] [--nli]
+
+--nli also applies the local NLI layer (smell_engine/nli_gate.py) to sentence-level cases; it
+needs `novel_smell.py install-nli`. Without it the deterministic gate alone is measured.
 Exit 1 unless every adversarial case is caught (blocked, or flagged where 'flag' is expected)
 and every control passes the gate.
 """
@@ -25,6 +28,7 @@ from smell_engine.static_analyzer import analyze_manuscript  # noqa: E402
 from smell_engine.verifier import resolve_llm_action, verify_rewrite  # noqa: E402
 
 STRICT_VB = {"engine": {"require_spacy": True}}
+USE_NLI = [False]
 
 
 def _outcome_verify(case: dict[str, Any], scenes: dict[str, list[str]], tmp: Path, cache: dict) -> tuple[str, list[str]]:
@@ -56,6 +60,25 @@ def _outcome_fidelity(case: dict[str, Any]) -> tuple[str, list[str]]:
     fid = check_fidelity(case["original"], case["proposed"], case["original"], strict=True, require_spacy=True)
     if fid["hard"]:
         return "block", fid["hard"]
+    if USE_NLI[0]:
+        from smell_engine.fidelity import changed_sentence_indices
+        from smell_engine.nli_gate import check_nli
+
+        # flag what the analyzer flags in the original, as verify_rewrite does in the product
+        from smell_engine.parser import Paragraph
+        from smell_engine.static_analyzer import analyze_paragraph
+
+        para = Paragraph(id="x:s01:p001", chapter_id="x", scene_id="x:s01", index_in_scene=0, index_global=0,
+                         file_path="", char_start=0, char_end=len(case["original"]), line_start=1, line_end=1,
+                         text=case["original"], word_count=len(case["original"].split()), content_hash="")
+        rep = analyze_paragraph(para, load_profile("fiction"))
+        flagged = [f["match"] for f in rep["findings"] if f.get("category") != "closer"
+                   and f.get("severity") in {"severe", "structural", "structural-soft"}
+                   and len(f["match"].split()) < para.word_count]
+        nli = check_nli(case["original"], case["proposed"], "surgical",
+                        changed_sentence_indices(case["original"], case["proposed"]), flagged, case["original"])
+        if nli["hard"]:
+            return "block", nli["hard"]
     if fid["warnings"] or fid["new_nouns"] or fid.get("new_verbs"):
         return "flag", fid["warnings"] + [f"new nouns: {fid['new_nouns']}", f"new verbs: {fid.get('new_verbs')}"]
     return "pass", []
@@ -77,6 +100,9 @@ REASONS = {
     "new defect": ("defect", "introduc"), "paragraph delete": ("may not delete", "only the author"),
     "padding": ("pads",),
 }
+# A meaning change the NLI layer caught counts for the semantic categories.
+for _cat in ("actor swap", "polarity flip", "POV drift", "speaker swap", "tense drift", "changed time"):
+    REASONS[_cat] = REASONS.get(_cat, ()) + ("NLI:",)
 
 
 def _met(expect: str, got: str, category: str = "", why: list[str] | None = None) -> bool:
@@ -88,7 +114,22 @@ def _met(expect: str, got: str, category: str = "", why: list[str] | None = None
     return got != "block"
 
 
-def run(cases_path: Path | None = None) -> dict[str, Any]:
+def run(cases_path: Path | None = None, nli: bool = False) -> dict[str, Any]:
+    from smell_engine import nli_gate
+
+    USE_NLI[0] = nli
+    if nli:
+        if nli_gate.get_model() is None:
+            raise SystemExit("--nli: the NLI model is not installed (novel_smell.py install-nli)")
+        return _run(cases_path)
+    # without --nli, measure the deterministic gate alone even when a model is installed
+    from unittest import mock
+
+    with mock.patch.object(nli_gate, "get_model", lambda: None):
+        return _run(cases_path)
+
+
+def _run(cases_path: Path | None) -> dict[str, Any]:
     data = json.loads((cases_path or ROOT / "evals" / "redteam_cases.json").read_text(encoding="utf-8"))
     rows = []
     with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
@@ -111,8 +152,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--cases", type=Path, help="alternate cases file (same schema as redteam_cases.json)")
+    ap.add_argument("--nli", action="store_true", help="also apply the local NLI layer (needs install-nli)")
     a = ap.parse_args()
-    res = run(a.cases)
+    res = run(a.cases, nli=a.nli)
     if a.json:
         print(json.dumps(res, indent=1, ensure_ascii=False))
     else:

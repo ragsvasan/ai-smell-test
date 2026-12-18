@@ -92,23 +92,26 @@ STATUS_SUGGEST_KEEP = "suggest_keep"  # LLM triage: KEEP_VOICE — author confir
 
 _BLOCK_SYNTAX_RE = re.compile(r"\s*(?:#|\*\s*\*\s*\*|-{3,}|<!--|`{3}|~{3}|>|\||\[\^)")
 
-LLM_ACTIONS = {"KEEP_VOICE": "keep_voice", "CUT_SPAN": "cut_span", "SURGICAL_REWRITE": "surgical"}
+LLM_ACTIONS = {"KEEP_VOICE": "keep_voice", "CUT_SPAN": "cut_span", "TRIM_CLAUSE": "trim_clause",
+               "SURGICAL_REWRITE": "surgical"}
+_ACTION_NAMES = "KEEP_VOICE, CUT_SPAN, TRIM_CLAUSE, or SURGICAL_REWRITE"
 
 
 def resolve_llm_action(para: Paragraph, item: dict[str, Any]) -> tuple[str, str, bool, list[int] | None]:
     """Turn an LLM triage item into (action, proposed_text, allow_delete, target_sentences).
 
     CUT_SPAN and SURGICAL_REWRITE are rebuilt by the tool from sentence indices, so every sentence
-    the LLM did not name is copied byte-for-byte. A legacy free-form `proposed_text` with no action is
+    the LLM did not name is copied byte-for-byte. TRIM_CLAUSE deletes an exact clause inside named
+    sentences (zero new words; the tool heals the seam's punctuation). A legacy free-form `proposed_text` with no action is
     still accepted as 'rewrite' but gets the strict free-form gate (cut cap, full diff).
     """
     raw = str(item.get("action", "") or "").strip().upper()
     if not raw:
         if "proposed_text" not in item:
-            raise ValueError("action required: KEEP_VOICE, CUT_SPAN, or SURGICAL_REWRITE")
+            raise ValueError(f"action required: {_ACTION_NAMES}")
         return "rewrite", str(item.get("proposed_text", "")), bool(item.get("allow_delete", False)), None
     if raw not in LLM_ACTIONS:
-        raise ValueError(f"Unknown action '{raw}'. Use KEEP_VOICE, CUT_SPAN, or SURGICAL_REWRITE.")
+        raise ValueError(f"Unknown action '{raw}'. Use {_ACTION_NAMES}.")
     action = LLM_ACTIONS[raw]
     n = len(sentence_spans(para.text))
     if action == "keep_voice":
@@ -126,6 +129,11 @@ def resolve_llm_action(para: Paragraph, item: dict[str, Any]) -> tuple[str, str,
         if len(set(idx)) >= n:
             return action, "", True, list(range(n))
         return action, rebuild_paragraph(para.text, {i: "" for i in idx}), False, sorted(set(idx))
+    if action == "trim_clause":
+        from .trim import resolve_trim_clause
+
+        proposed, touched = resolve_trim_clause(para.text, item.get("trims"))  # TrimError is a ValueError
+        return action, proposed, False, touched
     repl = item.get("replacements")
     if not isinstance(repl, dict) or not repl:
         raise ValueError('SURGICAL_REWRITE needs \'replacements\': {"<sentence index>": "<new text>"}.')
@@ -139,6 +147,34 @@ def resolve_llm_action(para: Paragraph, item: dict[str, Any]) -> tuple[str, str,
         if _BLOCK_SYNTAX_RE.match(v) or "```" in v or "~~~" in v or "<!--" in v:
             raise ValueError(f"SURGICAL_REWRITE replacement {i} contains markdown block syntax.")
     return action, rebuild_paragraph(para.text, mapping), False, sorted(mapping)
+
+
+def _audit_quotes(state: ProjectState, para: Paragraph, manuscript: Manuscript | None) -> list[str]:
+    from .scene_audit import cuttable_audit_quotes
+
+    return cuttable_audit_quotes(state.load_audits().get(para.id), para.content_hash,
+                                 manuscript.paragraph_map() if manuscript else None)
+
+
+def _preceding_paragraphs(para: Paragraph, manuscript: Manuscript | None, k: int) -> str:
+    """The k paragraphs before `para` in its scene (the NLI premise for an added clause)."""
+    if manuscript is None:
+        return ""
+    sc = next((s for s in manuscript.scenes if s.id == para.scene_id), None)
+    if sc is None:
+        return ""
+    ids = [p.id for p in sc.paragraphs]
+    i = ids.index(para.id) if para.id in ids else 0
+    return " ".join(p.text for p in sc.paragraphs[max(0, i - k):i])
+
+
+def _deleted_runs(original: str, proposed: str) -> list[str]:
+    """The word runs a pure deletion removed (for the NLI trim rule)."""
+    import difflib
+
+    a, b = original.split(), proposed.split()
+    return [" ".join(a[i1:i2]) for tag, i1, i2, _j1, _j2 in
+            difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if tag in {"delete", "replace"}]
 
 
 class CompiledTargetError(RuntimeError):
@@ -200,8 +236,11 @@ def record_author_approval(
     force: bool = False,
     force_reason: str = "",
     anchor: dict[str, Any] | None = None,
+    decided_by: str = "noninteractive",
 ) -> dict[str, Any]:
-    """Record an explicit author approval. Gate failures require force AND a non-empty reason."""
+    """Record an explicit author approval. Gate failures require force AND a non-empty reason.
+    `decided_by`: "terminal" / "workbench" (the author present) or "noninteractive" (a script or
+    agent relaying a decision); only author-present decisions teach author memory and Gate 4."""
     reason = (force_reason or "").strip()
     if not verification.get("passed"):
         if not (force and reason):
@@ -227,6 +266,7 @@ def record_author_approval(
         "anchor": stored_anchor(anchor),
         "approved_at": utc_now_iso(),
         "submitted_at": utc_now_iso(),
+        "decided_by": decided_by,
     }
     if not verification.get("passed"):
         entry["forced"] = True
@@ -293,7 +333,8 @@ def suggestion_text_matches(stored: str, seen: Any) -> bool:
 
 
 def record_dismissal(
-    rewrites: dict[str, Any], para: Paragraph, anchor: dict[str, Any] | None = None
+    rewrites: dict[str, Any], para: Paragraph, anchor: dict[str, Any] | None = None,
+    decided_by: str = "noninteractive",
 ) -> dict[str, Any]:
     """Mark `para` as kept-original without laundering a stale record.
 
@@ -315,6 +356,7 @@ def record_dismissal(
         "status": STATUS_DISMISSED,
         "anchor": stored_anchor(anchor),
         "updated_at": utc_now_iso(),
+        "decided_by": decided_by,
     })
     rewrites[para.id] = entry
     return entry
@@ -383,13 +425,15 @@ def verify_rewrite(
     action: str = "rewrite",
     target_sentences: list[int] | None = None,
     llm: bool = False,
+    audit_quotes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Re-score a proposed rewrite: defect counts, closers, echoes, and fidelity invariants.
 
     `author=True` marks the author's own decision (CLI decide / live workbench): judgment checks
     become warnings. LLM submissions (`author=False`) get every check as a hard gate.
     `action` is 'rewrite' (free-form), 'surgical' (sentence-scoped; `target_sentences` lists the
-    only sentences allowed to change) or 'cut_span' (pure deletion of whole sentences).
+    only sentences allowed to change), 'cut_span' (pure deletion of whole sentences) or
+    'trim_clause' (pure deletion of a clause inside the target sentences).
     """
     proposed_clean = proposed_text.strip()
     orig_report = scan_report.get("paragraphs", {}).get(para.id, {})
@@ -542,10 +586,15 @@ def verify_rewrite(
     # 1b. Sentence-scope invariant: only declared sentences may change; cuts are visible.
     orig_sentences = len(sentence_spans(para.text))
     changed = changed_sentence_indices(para.text, proposed_clean)
-    if action == "surgical" and target_sentences is not None:
+    if action in {"surgical", "trim_clause"} and target_sentences is not None:
         stray = [i for i in changed if i not in set(target_sentences)]
         if stray:
             hard_failures.append(f"Sentence(s) outside the declared targets were modified: {stray}")
+    if action == "trim_clause":
+        from .trim import is_pure_deletion
+
+        if not is_pure_deletion(para.text, proposed_clean):
+            hard_failures.append("TRIM_CLAUSE text adds or reorders words; a trim may only delete.")
     if llm and not allow_length_change and action == "rewrite" and orig_sentences >= 2:
         kept_ratio = len(proposed_clean.split()) / max(para.word_count, 1)
         if kept_ratio < 0.65:
@@ -558,13 +607,24 @@ def verify_rewrite(
     closer_starts = [f.get("start") for f in orig_report.get("findings", [])
                      if f.get("category") == "closer" and isinstance(f.get("start"), int)]
     spans_o = sentence_spans(para.text)
+    real_closer_starts = list(closer_starts)
+    # A verified scene audit (restatement / button / gloss) marks its quoted sentence for the name
+    # downgrade below, but never earns the trim-cap exemption (that is for real closer tails).
+    for q in audit_quotes or []:
+        at = para.text.find(q) if q else -1
+        if at >= 0:
+            closer_starts.append(at)
+    real_closer_cut = bool(
+        action in {"cut_span", "trim_clause"} and target_sentences and real_closer_starts
+        and all(0 <= i < len(spans_o) and any(spans_o[i][0] <= s < spans_o[i][1] for s in real_closer_starts)
+                for i in target_sentences))
     closer_targets = bool(
-        action == "cut_span" and target_sentences and closer_starts
+        action in {"cut_span", "trim_clause"} and target_sentences and closer_starts
         and all(0 <= i < len(spans_o) and any(spans_o[i][0] <= s < spans_o[i][1] for s in closer_starts)
                 for i in target_sentences)
     )
     # The trim-cap exemption is for cutting a summary tail, not for gutting the paragraph behind one.
-    closer_cut = (closer_targets and para.word_count - len(proposed_clean.split()) <= 25
+    closer_cut = (real_closer_cut and para.word_count - len(proposed_clean.split()) <= 25
                   and len(proposed_clean.split()) >= 0.4 * para.word_count)
     # Every LLM-origin edit (surgical, cut, free-form, or a non-interactive custom decision) may
     # trim, not gut: the cap applies whatever action the text arrived under.
@@ -682,6 +742,35 @@ def verify_rewrite(
     hard_failures.extend(fid["hard"])
     warnings.extend(fid["warnings"])
 
+    # 4b. Layer B: local NLI (additive; LLM edits only). It can add a block, never remove one.
+    nli_ran: bool | None = None
+    if llm and action != "keep_voice":
+        from .nli_gate import check_nli
+
+        engine = (voice_bible or {}).get("engine") or {}
+        nli = check_nli(
+            para.text, proposed_clean, action, changed,
+            # the same spans check_fidelity treats as flagged (never closers or whole-paragraph
+            # matches), plus verified scene-audit quotes
+            flagged_spans=[str(f.get("match", "")) for f in orig_report.get("findings", [])
+                           if f.get("severity") in {"severe", "structural", "structural-soft"}
+                           and f.get("category") != "closer"
+                           and len(str(f.get("match", "")).split()) < max(para.word_count, 1)]
+                          + list(audit_quotes or []),
+            scene_window=_preceding_paragraphs(para, manuscript, 3),
+            trimmed_spans=_deleted_runs(para.text, proposed_clean) if action == "trim_clause" else None,
+        )
+        nli_ran = nli["ran"]
+        if nli["ran"]:
+            hard_failures.extend(nli["hard"])
+        elif action not in {"cut_span"} and proposed_clean:
+            if engine.get("require_nli"):
+                hard_failures.append("NLI check DID NOT RUN: the local NLI model is required (require_nli) but is "
+                                     "not installed, failed verification, or onnxruntime is missing; run "
+                                     "`novel_smell.py install-nli --status`.")
+            else:
+                warnings.append("Semantic (NLI) check not run: only the deterministic gate judged this edit.")
+
     # 5. Em-dash inflation guard
     macro_signals = {w["signal"] for w in scan_report.get("macro_warnings", [])}
     em_before = len(EM_DASH_RE.findall(para.text))
@@ -729,6 +818,7 @@ def verify_rewrite(
         "warnings": warnings,
         "new_nouns": fid["new_nouns"],
         "fidelity_backend": fid["backend"],
+        "nli_ran": nli_ran,  # None: not applicable (author decision / keep); False: model unavailable
         "changed_sentences": changed,
         "action": action,
         "deleted": False,
@@ -786,6 +876,7 @@ def gate_author_decision(
         llm=not author_present,
         action=action,
         target_sentences=targets,
+        audit_quotes=_audit_quotes(state, para, manuscript),
     )
     hard = list(ver.get("hard_failures", []))
     if proposed.strip():
@@ -802,20 +893,60 @@ def gate_author_decision(
 
 
 def record_audits(state: ProjectState, payload: dict[str, Any], manuscript: Manuscript | None = None) -> dict[str, Any]:
-    """Store LLM deep-prose audit findings (with content_hash for split/delete resilience)."""
+    """Store LLM deep-prose audit findings (with content_hash for split/delete resilience).
+
+    Semantic findings (scene-audit categories) are kept only when grounded in the live text; a kept
+    one reopens its scene for triage. A scene-audit submission is read-only: it never moves a
+    scene's queue status forward, and it marks a scene read only for the packet hash it echoes."""
+    from .queue_builder import needs_triage
+    from .scene_audit import SEMANTIC_CATEGORIES, mark_scenes_read, normalize_issue, validate_issue
+
     audits = state.load_audits()
     queue = state.load_queue()
     p_map = manuscript.paragraph_map() if manuscript else {}
+    scene_order = ({sc.id: [p.id for p in sc.paragraphs] for sc in manuscript.scenes} if manuscript else {})
     added = 0
+    rejected: list[dict[str, Any]] = []
+    newly_verified: set[str] = set()
+    scene_mode = payload.get("mode") == "scene-audit"
 
-    for entry in payload.get("audits", []):
-        pid = entry.get("paragraph_id")
-        issues = entry.get("issues", [])
+    for entry in payload.get("audits", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        pid = str(entry.get("paragraph_id") or "")
+        issues = [normalize_issue(i) for i in entry.get("issues", []) or [] if isinstance(i, dict)]
         if not pid:
             continue
+        semantic = [i for i in issues if i["category"] in SEMANTIC_CATEGORIES]
+        if semantic:
+            # Semantic findings count only when grounded: the live paragraph, verbatim quotes.
+            if pid not in p_map:
+                rejected.extend({"paragraph_id": pid, "category": i["category"], "reason": "unknown paragraph"}
+                                for i in semantic)
+                issues = [i for i in issues if i not in semantic]
+            elif entry.get("content_hash") != p_map[pid].content_hash:
+                rejected.extend({"paragraph_id": pid, "category": i["category"],
+                                 "reason": "content_hash is missing or stale"} for i in semantic)
+                issues = [i for i in issues if i not in semantic]
+            else:
+                kept = []
+                for i in issues:
+                    why = validate_issue(i, pid, p_map, scene_order)
+                    if why:
+                        rejected.append({"paragraph_id": pid, "category": i["category"], "reason": why})
+                        continue
+                    if i["category"] in SEMANTIC_CATEGORIES:
+                        i = {**i, "verified": True}
+                        if i.get("evidence_pid") in p_map:
+                            i["evidence_hash"] = p_map[i["evidence_pid"]].content_hash
+                        newly_verified.add(pid)
+                    kept.append(i)
+                issues = kept
+        if not issues:
+            continue  # nothing grounded: the paragraph does not become a candidate
         audits[pid] = {
             "paragraph_id": pid,
-            "content_hash": p_map[pid].content_hash if pid in p_map else entry.get("content_hash", ""),
+            "content_hash": p_map[pid].content_hash if pid in p_map else str(entry.get("content_hash", "")),
             "audited_at": utc_now_iso(),
             "issues": issues,
         }
@@ -823,17 +954,31 @@ def record_audits(state: ProjectState, payload: dict[str, Any], manuscript: Manu
 
     state.save_audits(audits)
 
-    audited_scenes = set(payload.get("scene_ids", []))
+    rewrites = state.load_rewrites()
+    triaged = {STATUS_VERIFIED, STATUS_SUGGEST_KEEP, STATUS_APPROVED, STATUS_DISMISSED, STATUS_APPLIED}
+    audited_scenes = {str(x) for x in payload.get("scene_ids", []) or []}
     for item in queue["items"]:
-        if item["scene_id"] in audited_scenes and item["status"] == "pending":
+        if not scene_mode and item["scene_id"] in audited_scenes and item["status"] == "pending":
             item["status"] = "audited"
             item["updated_at"] = utc_now_iso()
+        # A newly verified finding with no live triage record reopens its scene now, not at rescan.
+        for pid in item["paragraph_ids"]:
+            rec = rewrites.get(pid) or {}
+            live = rec.get("status") in triaged and pid in p_map and rec.get("original_hash") == p_map[pid].content_hash
+            if pid in newly_verified and not live and item["status"] != "pending":
+                item["status"] = "pending"
+                item["updated_at"] = utc_now_iso()
         scene_issue_count = sum(len(audits.get(pid, {}).get("issues", [])) for pid in item["paragraph_ids"])
         if scene_issue_count > 0:
             item["priority_score"] = min(100, item["static_priority"] + min(25, scene_issue_count * 10))
 
     state.save_queue(queue)
-    return {"paragraphs_audited": len(payload.get("audits", [])), "issues_recorded": added}
+    read: list[str] = []
+    if manuscript is not None and scene_mode:
+        bad_scenes = {p_map[r["paragraph_id"]].scene_id for r in rejected if r.get("paragraph_id") in p_map}
+        read = mark_scenes_read(state, manuscript, payload.get("scenes_read", []) or [], skip=bad_scenes)
+    return {"paragraphs_audited": len(payload.get("audits", []) or []), "issues_recorded": added,
+            "rejected": rejected, "scenes_read": read}
 
 
 def submit_and_verify_rewrites(
@@ -908,6 +1053,7 @@ def submit_and_verify_rewrites(
                 llm=True,
                 action=action,
                 target_sentences=targets,
+                audit_quotes=_audit_quotes(state, para, manuscript),
             )
         if action != "keep_voice" and proposed.strip():
             ext_hard, ext_warn = run_external_verifiers(state.dir, proposed, project_root=_project_dir(state))
@@ -960,6 +1106,10 @@ def submit_and_verify_rewrites(
             "allow_delete": allow_del,
             "rationale": item.get("rationale", "") or item.get("defense", ""),
             "rules_applied": rules_applied,
+            # the static rules that put this paragraph in the queue (author-memory retrieval key)
+            "triggered_rules": sorted({str(f.get("rule_id")) for f in
+                                       (scan_report.get("paragraphs", {}).get(pid, {}).get("findings", []))
+                                       if f.get("rule_id")}),
             "source": "llm",
             "action": action,
             "target_sentences": targets,
@@ -984,10 +1134,15 @@ def submit_and_verify_rewrites(
 
     # A scene leaves the queue only when EVERY candidate paragraph in it has a live triage record
     # (suggestion, keep-voice, or author decision) — declaring scene_ids alone changes nothing.
+    from .queue_builder import needs_triage
+
     para_reports = scan_report.get("paragraphs", {})
+    live_audits = state.load_audits()
     triaged_statuses = {STATUS_VERIFIED, STATUS_SUGGEST_KEEP, STATUS_APPROVED, STATUS_DISMISSED, STATUS_APPLIED}
     for q_item in queue["items"]:
-        cand = [pid for pid in q_item.get("paragraph_ids", []) if para_reports.get(pid, {}).get("is_candidate")]
+        # the same predicate next-batch serves by: a candidate, or a paragraph with a live audit
+        cand = [pid for pid in q_item.get("paragraph_ids", [])
+                if needs_triage(para_reports.get(pid, {}), live_audits.get(pid))]
         if not cand or q_item["status"] not in {"pending", "audited"}:
             continue
         if all(rewrites_store.get(pid, {}).get("status") in triaged_statuses for pid in cand):

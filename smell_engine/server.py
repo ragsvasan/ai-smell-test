@@ -247,13 +247,13 @@ def make_handler(
                 for rid in targets:
                     hit = next((f for f in report.get("findings", []) if f["rule_id"] == rid), None)
                     state.add_ruling(rid, hit["match"] if hit else "*", why=f"Ruled in workbench on {pid}")
-                record_dismissal(rewrites, para, anchor)
+                record_dismissal(rewrites, para, anchor, decided_by="workbench")
                 state.save_rewrites(rewrites)
                 state.save_scan(analyze_manuscript(parse_manuscript(target), profile))  # takes effect now
                 return {"ok": True, "status": "dismissed", "ruled": targets}
 
             if action == "dismissed":
-                record_dismissal(rewrites, para, anchor)
+                record_dismissal(rewrites, para, anchor, decided_by="workbench")
                 state.save_rewrites(rewrites)
                 return {"ok": True, "status": "dismissed"}
 
@@ -264,7 +264,7 @@ def make_handler(
                     raise RequestRejected(409, str(exc)) from exc
                 if rec.get("status") == "suggest_keep":
                     # Accepting the LLM's KEEP_VOICE triage = keep the original.
-                    record_dismissal(rewrites, para, anchor)
+                    record_dismissal(rewrites, para, anchor, decided_by="workbench")
                     state.save_rewrites(rewrites)
                     return {"ok": True, "status": "dismissed"}
                 # Approve exactly the stored suggestion, and only if it is what the author saw.
@@ -296,7 +296,7 @@ def make_handler(
                     source=source, rationale=rationale, rules_applied=rules, allow_delete=allow_del,
                     force=bool(body.get("force", False)),
                     force_reason=str(body.get("force_reason", "") or ""),
-                    anchor=anchor,
+                    anchor=anchor, decided_by="workbench",
                 )
             except ApprovalRefused as exc:
                 raise RequestRejected(422, str(exc), {"gate_failed": True, "verification": ver}) from exc

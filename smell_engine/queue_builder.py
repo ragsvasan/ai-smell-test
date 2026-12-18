@@ -48,6 +48,18 @@ def _hard_constraints_summary(manuscript: Manuscript, limit: int = 3000) -> str:
     return ""
 
 
+from .scene_audit import SEMANTIC_CATEGORIES as _SEMANTIC  # noqa: E402
+
+
+def needs_triage(report: dict, audit_entry: dict | None) -> bool:
+    """The one test for "this paragraph has work": a CANDIDATE, or a live (hash-matching) audit
+    with issues. next-batch, the queue sync and scene completion all use it."""
+    if report and _is_candidate(report):
+        return True
+    return bool(audit_entry and audit_entry.get("issues")
+                and (not report or audit_entry.get("content_hash") in {None, "", report.get("content_hash")}))
+
+
 def _is_candidate(report: dict) -> bool:
     """CANDIDATE for LLM review: an objective defect, or a cluster of 3+ distinct shape signals.
     A single rhetorical shape never makes a paragraph a target (it is usually voice)."""
@@ -161,7 +173,7 @@ def _select_scene_window(
             "paragraph_id": pid,
             "role": role,  # "candidate" (may be edited) | "context" (read-only)
             "file_path": p.file_path,
-            # Sentence indices the LLM must address for CUT_SPAN / SURGICAL_REWRITE.
+            # Sentence indices the LLM must address for CUT_SPAN / TRIM_CLAUSE / SURGICAL_REWRITE.
             # Same splitter the tool applies (quote-aware), so indices shown == indices applied.
             "sentences": [s for _, _, s in sentence_spans(p.text)] if role == "candidate" else [],
             "lines": f"{p.line_start}-{p.line_end}",
@@ -193,7 +205,7 @@ def _select_scene_window(
             if pid not in p_map:
                 continue
             r = para_reports[pid]
-            is_target = _is_candidate(r) or (pid in audits)
+            is_target = needs_triage(r, audits.get(pid))
             out.append(pack(pid, "candidate" if is_target else "context"))
         return out
 
@@ -201,7 +213,7 @@ def _select_scene_window(
     flagged_indices = [
         idx
         for idx, pid in enumerate(scene_para_ids)
-        if pid in para_reports and (_is_candidate(para_reports[pid]) or pid in audits)
+        if pid in para_reports and needs_triage(para_reports[pid], audits.get(pid))
     ]
     if not flagged_indices:
         flagged_indices = [0]
@@ -339,8 +351,13 @@ def build_next_batch(
         macro_signals=macro_sigs,
     )
 
+    from .author_memory import select_examples
+
+    author_memory = select_examples(state, triggered_ids)
+
     return {
         "packet_version": 3,
+        "author_memory": author_memory,
         "hard_constraints": _hard_constraints_summary(manuscript),
         "generated_at": utc_now_iso(),
         "mode": mode,
@@ -376,7 +393,10 @@ def build_next_batch(
                 "_contract": (
                     "Triage EVERY candidate with exactly one action. KEEP_VOICE first whenever the flagged "
                     "shape is deliberate voice, characterization, dialogue realism, or load-bearing theme. "
-                    "CUT_SPAN deletes whole sentences by index (zero new words). SURGICAL_REWRITE replaces only "
+                    "CUT_SPAN deletes whole sentences by index (zero new words). TRIM_CLAUSE deletes an exact "
+                    "clause inside a sentence when only a tail, lead-in or interrupter is the tell (zero new "
+                    "words; the tool heals the punctuation). Prefer KEEP_VOICE, then CUT_SPAN, then TRIM_CLAUSE; "
+                    "SURGICAL_REWRITE is the last resort and replaces only "
                     "the listed sentence indices; every other sentence is copied byte-for-byte by the tool. "
                     "Never add names, numbers, times, quoted speech, or props absent from the scene."
                 ),
@@ -396,6 +416,14 @@ def build_next_batch(
                         "cut_sentences": [3],
                         "rationale": "<why the cut sentence is redundant>",
                         "rules_applied": ["ED-08", "ED-21"],
+                    },
+                    {
+                        "paragraph_id": "ch01:s01:p007",
+                        "original_hash": "<hash>",
+                        "action": "TRIM_CLAUSE",
+                        "trims": [{"sentence": 1, "delete_span": ", something quiet rearranging itself between them"}],
+                        "rationale": "<why the clause is the tell and the rest of the sentence stands>",
+                        "rules_applied": ["ED-01"],
                     },
                     {
                         "paragraph_id": "ch01:s01:p006",
@@ -464,6 +492,10 @@ def format_batch_markdown(packet: dict[str, Any]) -> str:
             lines.append(f"  - Avoid: {d['anti_pattern']}")
         lines.append("")
 
+    from .author_memory import format_examples
+
+    lines.extend(format_examples(packet.get("author_memory", [])))
+
     lines.append("## Deep LLM Checks (Beyond Static Rules)")
     for item in packet["deep_llm_checklist"]:
         lines.append(f"- {item}")
@@ -506,6 +538,11 @@ def format_batch_markdown(packet: dict[str, Any]) -> str:
                 lines.append("Prior LLM audit notes:")
                 for a in p["prior_llm_audit"]:
                     lines.append(f"  - `{a.get('category', 'prose')}` ({a.get('severity', 'medium')}): {a.get('explanation', '')}")
+                    if a.get("verified") and a.get("quote") and a.get("category") in _SEMANTIC:
+                        lines.append(f"    - flagged span: \"{a['quote']}\"")
+                        if a.get("evidence_quote"):
+                            lines.append(f"    - already shown in `{a.get('evidence_pid')}`: \"{a['evidence_quote']}\" "
+                                         "(prefer CUT_SPAN / TRIM_CLAUSE of the flagged span, or KEEP_VOICE)")
             lines.append("")
 
     return "\n".join(lines)

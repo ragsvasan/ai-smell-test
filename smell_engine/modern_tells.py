@@ -195,69 +195,229 @@ def _sensory_zeugma(text: str) -> list[tuple[int, int]]:
     return out
 
 
-def _generic_gloss(text: str) -> tuple[int, int] | None:
-    """The paragraph's last narration sentence is a generic present-tense moral in a past-tense paragraph."""
-    sents = split_sentence_spans(text)
-    if len(sents) < 2:
-        return None
-    start, end, sent = sents[-1]
-    span_start, span_end = start, end
-    speech = dialogue_spans(text)
-    if speech and inside_spans(start, end, speech):
-        return None
-    # A past-tense thought tag inside the moral (", Nadia realized while turning the sheet,") is
-    # narration around the claim, not part of it: judge the claim without it.
-    sent = _THOUGHT_TAG_RE.sub("", sent)
-    words = sent.split()
-    if not 4 <= len(words) <= 22:
-        return None
-    if _GLOSS_FRAME_RE.search(sent.strip().lstrip("\"'“‘")):
-        # the frame is a moral only in the present, after past narration ("Some doors never
-        # opened from the courtyard side" is an event)
-        stripped = sent.strip().lstrip("\"'“‘")
-        if not _PAST_RE.search(text[:start]) or (
-                not re.match(r"(?i)(?:that|this)\s+was\s+the\s+thing", stripped) and _FRAME_PAST_RE.search(stripped)):
+_NARR_PAST_RE = re.compile(r"\b(?:was|were|had|did|said|asked|looked|turned|went|came|\w{3,}ed)\b", re.IGNORECASE)
+_NARR_PRES_RE = re.compile(r"\b(?:is|are|am|has|does|says|asks|looks|turns|goes|comes)\b", re.IGNORECASE)
+_PRESENT_CUE_RE = re.compile(r"\b(?:is|are|has|have|does|do|don['’]t|doesn['’]t|never|always|\w{3,}s)\b",
+                             re.IGNORECASE)
+_PERSONAL_OPENER_RE = re.compile(r"^(?:I|he|she|they|we|you|his|her|their|my|our|your|it)\b", re.IGNORECASE)
+_COGNITIVE_FRAME_RE = re.compile(r"^(?:I|he|she|they|we)\s+(?:\w+\s+)?(?:knew|realized|realised|understood|thought|"
+                                 r"saw|learned|learnt|decided|supposed|figured)\b", re.IGNORECASE)
+_COGNITIVE = {"think", "realize", "realise", "reflect", "know", "understand", "muse", "suppose", "figure",
+              "decide", "remember", "learn", "see", "consider"}
+_GNOMIC_ADV = {"always", "never", "rarely", "seldom", "eventually", "usually", "often", "sooner", "only"}
+
+
+_IRREGULAR_PAST = {"rang", "sang", "ran", "began", "swam", "drank", "sank", "shrank", "stank", "sprang", "came",
+                   "became", "gave", "forgave", "ate", "lay", "sat", "spat", "stood", "understood", "knew", "grew",
+                   "threw", "flew", "drew", "blew", "wore", "tore", "swore", "bore", "rode", "rose", "wrote", "drove",
+                   "strode", "spoke", "broke", "woke", "froze", "chose", "stole", "fell", "held", "told", "sold",
+                   "felt", "kept", "slept", "wept", "swept", "left", "meant", "went", "saw", "took", "shook", "made",
+                   "said", "paid", "laid", "found", "bound", "wound", "fought", "thought", "brought", "bought",
+                   "caught", "taught", "sought", "won", "spun", "hung", "clung", "stung", "swung", "struck", "stuck"}
+
+
+def scene_is_past(texts: list[str]) -> bool | None:
+    """A past-tense scene: its narration (quoted speech removed) leans clearly on past forms.
+    None when the scene is too short to tell."""
+    narrs = []
+    for t in texts:
+        narr = t
+        for a, b in reversed(dialogue_spans(t, include_unquoted=False)):
+            narr = narr[:a] + " " + narr[b:]
+        narrs.append(narr)
+    from .fidelity import _nlp
+
+    nlp = _nlp()
+    if nlp is not None:
+        # spec: >= 70% of the narration's main finite verbs are VBD (participles and "-ed"
+        # adjectives never count; the parse is capped per scene)
+        vbd = vbp = 0
+        for t in nlp(" ".join(narrs)[:3000]):
+            if t.dep_ in {"ROOT", "conj", "ccomp", "advcl"}:
+                # an irregular past the tagger calls VBP ("rang", lemma "ring") is still past
+                if t.tag_ == "VBD" or (t.tag_ == "VBP" and (t.lower_ in _IRREGULAR_PAST or (
+                        t.lower_ != t.lemma_.lower() and t.lower_ not in {"am", "are"}))):
+                    vbd += 1
+                elif t.tag_ in {"VBZ", "VBP"}:
+                    vbp += 1
+        if vbd + vbp < 3:
             return None
-        return start, end
-    # Cheap lexical gate before any parse: a generic subject up front, no past tense in the
-    # sentence, and a past-tense paragraph before it. Ordinary paragraphs never reach spaCy.
-    head = [w.lower().strip("\"'“‘,") for w in words[:2]]
-    bare_plural_who = len(head) > 1 and head[1] == "who" and head[0].endswith("s") and not head[0].endswith("ss")
-    if not (head[0] in _GENERIC_DETS or head[0] in _ABSTRACT_SUBJECTS or bare_plural_who
-            or (len(head) > 1 and head[1] in _ABSTRACT_SUBJECTS and head[0] in {"old", "new", "real", "true"})):
+        return vbd >= 0.7 * (vbd + vbp)
+    past = sum(len(_NARR_PAST_RE.findall(n)) for n in narrs)
+    pres = sum(len(_NARR_PRES_RE.findall(n)) for n in narrs)
+    if past + pres < 3:
         return None
-    # (the relative clause of "Printers who set type ... learn" may be past; the claim may not)
-    if _PAST_RE.search(re.sub(r"^\S+\s+who\s+[^,]*?(?=\s+(?:learn|know|come|find|understand|discover)\b)", "", sent)
-                       if bare_plural_who else sent):
-        return None
-    if not _PAST_RE.search(text[:start]):
-        return None
+    return past >= 2.5 * max(pres, 1)
+
+
+_CHARACTER_PRONOUNS = {"i", "me", "my", "mine", "myself", "he", "him", "his", "himself", "she", "her", "hers",
+                       "herself", "we", "us", "our", "ours"}
+_ABSTRACT_MORPH_RE = re.compile(r"(?:ness|tion|sion|ity|ment|ance|ence|dom|hood|ship|ism)s?$")
+
+
+# Real abstractions only: concrete plurals ("houses", "doors", "women") describe a place, not a moral.
+_ABSTRACT_STRONG = {"grief", "love", "memory", "memories", "time", "silence", "loss", "fear", "hope", "guilt",
+                    "shame", "truth", "forgiveness", "anger", "regret", "loneliness", "history", "absence",
+                    "waiting", "habit", "habits", "grudge", "grudges", "pride", "courage", "kindness", "cruelty",
+                    "debt", "debts", "patience", "faith", "doubt", "longing", "sorrow", "joy", "happiness",
+                    "love", "desire", "envy", "jealousy", "mercy", "justice", "loyalty", "betrayal"}
+_CONCRETE_MORPH = {"ship", "ships", "fence", "fences", "pavement", "pavements", "garment", "garments", "instrument",
+                   "instruments", "station", "stations", "mansion", "mansions", "basement", "basements", "apartment",
+                   "apartments", "monument", "monuments", "ambulance", "ambulances", "city", "cities", "prison",
+                   "prisons", "kingdom", "kingdoms", "neighbourhood", "neighborhood", "cement", "lighthouse",
+                   "residence", "evidence", "audience", "entrance", "equipment", "settlement", "department"}
+
+
+def _abstract_noun(tok: Any) -> bool:
+    w, lem = tok.lower_, tok.lemma_.lower()
+    if w in _CONCRETE_MORPH or lem in _CONCRETE_MORPH:
+        return False
+    return w in _ABSTRACT_STRONG or lem in _ABSTRACT_STRONG or (len(w) >= 7 and bool(_ABSTRACT_MORPH_RE.search(w)))
+
+
+def _gnomic_claim(sent: str) -> str | None:
+    """spaCy: the sentence's proposition is present-tense with a non-deictic generic subject.
+
+    "strong": a moral about an abstraction, a universal ("every house"), or a free relative
+    ("What salt water teaches..."); "weak": a concrete generic ("Onions die after one damp
+    August"), which can be craft knowledge as easily as a moral. None: not a generic claim."""
     from .fidelity import _nlp
 
     nlp = _nlp()
     if nlp is None:
+        return False
+    doc = nlp(sent)
+    root = next((t for t in doc if t.dep_ == "ROOT"), None)
+    if root is None:
+        return False
+    p = root
+    if root.tag_ == "VBD":
+        # "..., Mateo reflected" / "She knew that grief keeps its own hours": the claim is the
+        # complement of a past cognitive verb; any other past root is narration, not a moral
+        comp = next((c for c in root.children if c.dep_ == "ccomp"), None)
+        if comp is None or root.lemma_.lower() not in _COGNITIVE:
+            return None
+        p = comp
+    aux = [c for c in p.children if c.dep_ in {"aux", "auxpass"}]
+    if any(a.tag_ in {"VBD", "MD"} and a.lower_ not in {"can", "will"} for a in aux):
         return None
-    last = nlp(sent)
-    root = next((t for t in last if t.dep_ == "ROOT"), None)
-    if root is None or root.tag_ not in {"VBZ", "VBP", "VB"}:
+    present = p.tag_ in {"VBZ", "VBP"} or any(a.tag_ in {"VBZ", "VBP"} for a in aux)
+    subj = next((c for c in p.children if c.dep_ in {"nsubj", "nsubjpass"}), None)
+    csubj = next((c for c in p.children if c.dep_ == "csubj"), None)
+    if p.tag_ == "VB" and not aux and subj is not None and subj.tag_ == "NNS":
+        present = True
+    if not present:
         return None
-    subj = next((c for c in root.children if c.dep_ in {"nsubj", "nsubjpass"}), None)
-    if subj is None or subj.pos_ != "NOUN":
+    # A universal moral names no one in particular and stays out of the story's time: a character
+    # pronoun, a proper noun, or a coordinated past clause makes it narration
+    # about this world ("..., and the denials went out", "but he might have", "the Registry's").
+    # (judged on the claim itself, not on a cognitive frame around it: "She knew that ...")
+    claim = list(p.subtree)
+    subj_toks = {t.i for t in (subj or csubj).subtree} if (subj or csubj) is not None else set()
+    if any(t.lower_ in _CHARACTER_PRONOUNS or (t.pos_ == "PROPN" and not (t.i == 0 and _abstract_noun(t)))
+           for t in claim):
+        return None  # a sentence-initial "Grief" may be tagged PROPN; a real name may not
+    if any(t.tag_ == "VBD" and t.dep_ in {"ROOT", "conj", "ccomp", "advcl", "parataxis"} and t.i not in subj_toks
+           and t is not root and t is not p for t in claim):
         return None
-    if root.tag_ == "VB" and (subj.tag_ != "NNS" or any(c.dep_ in {"aux", "neg"} for c in root.children)):
-        # a bare VB root counts as present only with a plural subject and no modal/do-support
-        # ("Printers ... learn", never "Most men didn't stay" / "would stop")
+    if csubj is not None:  # "What salt water teaches a man is patience."
+        return "strong" if any(t.lower_ in {"what", "whoever", "whatever"} for t in csubj.subtree) else None
+    if subj is None or any(c.dep_ == "poss" for c in subj.children):
         return None
-    if not any(t.tag_ == "VBD" for t in nlp(text[:start])):
-        return None  # the paragraph before must really be past-tense narration, not "-ed" adjectives
-    det = next((c.text.lower() for c in subj.children if c.dep_ == "det"), None)
-    generic_plural = det is None and subj.tag_ == "NNS" and any(c.dep_ == "relcl" for c in subj.children)
-    if det in _GENERIC_DETS or (det is None and subj.text.lower() in _ABSTRACT_SUBJECTS) or generic_plural:
-        return span_start, span_end
+    if subj.pos_ != "NOUN" and not (subj.pos_ == "PROPN" and subj.i == 0 and _abstract_noun(subj)):
+        return None
+    det = next((c.lower_ for c in subj.children if c.dep_ in {"det", "predet"}), None)
+    if det == "that" and p is not root:
+        det = None  # "knew that loneliness teaches": the complementizer misparsed as a determiner
+    if det in {"what", "whatever"}:
+        return "strong"  # "What salt water teaches a man is ..." parsed as a determiner
+    if det in _GENERIC_DETS:
+        if _abstract_noun(subj):
+            return "strong"
+        # "Every ledger is a polite fiction" (a definition) is a moral; "Every window faces the yard" is not
+        copular = p.lemma_ == "be" and any(c.dep_ in {"attr", "acomp"} for c in p.children)
+        return "strong" if copular and det != "some" else "weak"
+    if det is None and subj.tag_ in {"NNS", "NN", "NNP"}:
+        # bare plural ("Old debts keep...") or bare mass/abstract ("Glass remembers...")
+        return "strong" if _abstract_noun(subj) else "weak"
+    if det in {"a", "an"} and any(t.lower_ in _GNOMIC_ADV for t in p.subtree if t.dep_ == "advmod"):
+        return "strong" if _abstract_noun(subj) else "weak"
     return None
 
 
-def detect_modern_tells(text: str, profile_name: str = "fiction") -> list[dict[str, Any]]:
+_LEAD_RE = re.compile(r"^(?:(?:but|and|yet|still|so|perhaps|maybe|after\s+all|in\s+the\s+end)\b[,\s]*)+", re.IGNORECASE)
+
+
+def _cheap_head(claim: str) -> bool:
+    """A sentence can only be a generic moral if its subject could be generic: a generic
+    determiner, a/an, a free relative, a cognitive frame, an abstraction, or a bare plural."""
+    if _COGNITIVE_FRAME_RE.match(claim):
+        return True
+    c = _LEAD_RE.sub("", claim)
+    c = re.sub(r"^[^,]{1,40},\s+", "", c) if "," in c[:42] and not c.lower().startswith(("what", "whoever")) else c
+    words = [w.lower().strip("\"'“‘,") for w in c.split()[:3]]
+    if not words:
+        return False
+    w0 = words[0]
+    if w0 in _GENERIC_DETS | {"a", "an", "what", "whatever", "whoever", "nobody", "there", "nothing"}:
+        return True
+    if w0 in {"old", "new", "real", "true", "most", "few", "small", "big", "young"} and len(words) > 1:
+        w0 = words[1]
+    return w0 in _ABSTRACT_STRONG or bool(_ABSTRACT_MORPH_RE.search(w0)) or (
+        w0.endswith("s") and not w0.endswith("ss") and len(w0) > 3)
+
+
+def _generic_gloss(text: str, scene_past: bool | None = None) -> tuple[int, int, bool] | None:
+    """The paragraph's last narration sentence is a generic present-tense moral in past-tense narration.
+
+    `scene_past` (from the analyzer) lets a one-sentence aphorism paragraph count; without it the
+    paragraph itself must carry the past-tense narration before the moral.
+    """
+    sents = split_sentence_spans(text)
+    if not sents:
+        return None
+    start, end, sent = sents[-1]
+    speech = dialogue_spans(text)
+    if speech and inside_spans(start, end, speech):
+        return None
+    if len(sents) < 2 and not scene_past:
+        return None
+    if scene_past is False:
+        return None
+    if scene_past is None and not _PAST_RE.search(text[:start]):
+        return None
+    bare = sent.strip()
+    # speech the quote finder missed: single quotes, a continuation paragraph's stray closer, _italics_
+    if bare[:1] in "‘’“”\"'" or (bare.rstrip(".!?…")[-1:] in "”’\"" and not any(q in text[:start] for q in "“‘\"'")) \
+            or (bare.startswith("_") and bare.rstrip(".!?…").endswith("_")):
+        return None
+    claim = _THOUGHT_TAG_RE.sub("", sent).strip().lstrip("\"'“‘")
+    words = claim.split()
+    if not 4 <= len(words) <= 36:
+        return None
+    if _GLOSS_FRAME_RE.search(claim):
+        if re.match(r"(?i)(?:that|this)\s+was\s+the\s+thing", claim) or not _FRAME_PAST_RE.search(claim):
+            return start, end, True
+        return None
+    # cheap lexical gate before any parse: a present-tense cue and no personal-pronoun opener
+    if not _PRESENT_CUE_RE.search(claim) or (_PERSONAL_OPENER_RE.match(claim) and not _COGNITIVE_FRAME_RE.match(claim)):
+        return None
+    if not _cheap_head(claim):
+        return None  # ordinary "The ..."/name-led sentences never reach the parser
+    strength = _gnomic_claim(claim)
+    if not strength:
+        return None
+    if scene_past is None:
+        from .fidelity import _nlp
+
+        nlp = _nlp()  # the paragraph before must really be past narration, not "-ed" adjectives
+        if nlp is None or not any(t.tag_ == "VBD" for t in nlp(text[:start])):
+            return None
+    return start, end, strength == "strong"
+
+
+def detect_modern_tells(text: str, profile_name: str = "fiction",
+                        scene_past: bool | None = None) -> list[dict[str, Any]]:
     if profile_name not in {"fiction", "hybrid"}:
         return []
     hits: list[dict[str, Any]] = []
@@ -282,9 +442,11 @@ def detect_modern_tells(text: str, profile_name: str = "fiction") -> list[dict[s
         hits.append(_hit("fiction_therapy_speak", "Therapy-Speak Register", sev, m.start(), m.end(), text,
                          "Clinical self-help register ('hold space', 'bandwidth', 'boundary'). Unless the character "
                          "talks like this on purpose, use their own words; rule it voice if intended."))
-    gloss = _generic_gloss(text)
+    gloss = _generic_gloss(text, scene_past)
     if gloss:
-        hits.append(_hit("fiction_thesis_gloss", "Mid-Scene Thesis Gloss", "structural-soft", gloss[0], gloss[1], text,
-                         "A generic present-tense moral closing a past-tense paragraph tells the reader what the "
-                         "scene already showed. Cut it."))
+        h = _hit("fiction_thesis_gloss", "Mid-Scene Thesis Gloss", "structural-soft", gloss[0], gloss[1], text,
+                 "A generic present-tense moral closing a past-tense paragraph tells the reader what the "
+                 "scene already showed. Cut it.")
+        h["strong"] = gloss[2]  # a moral about an abstraction queues on its own
+        hits.append(h)
     return hits

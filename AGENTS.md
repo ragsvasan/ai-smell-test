@@ -42,7 +42,8 @@ For every scene in the packet (obey the scene's **craft notes** and the project'
 2. **Triage every `[CANDIDATE]` with exactly one action** (KEEP_VOICE first — most flagged shapes in good fiction are voice):
    - `KEEP_VOICE` + one-sentence `defense` (optional `suggest_rule_as_voice`): no text change; the author confirms.
    - `CUT_SPAN` + `cut_sentences: [i, ...]` (or `delete_paragraph: true`): pure deletion of whole sentences by index — zero new words by construction.
-   - `SURGICAL_REWRITE` + `replacements: {"i": "new text"}`: only those sentence indices change; the tool copies every other sentence byte-for-byte.
+   - `TRIM_CLAUSE` + `trims: [{"sentence": i, "delete_span": "<exact text>", "occurrence": n?}]`: deletes one clause inside a sentence (a participial tail, a dash pivot, a lead-in, an interrupter) — zero new words; the tool heals punctuation and capitalisation. The span must be verbatim, unique (or carry `occurrence`), outside quoted speech, 3+ words, and bounded by clause punctuation or match one parsed phrase.
+   - `SURGICAL_REWRITE` + `replacements: {"i": "new text"}`: last resort; only those sentence indices change; the tool copies every other sentence byte-for-byte.
    Free-form `proposed_text` is legacy: it is capped (no silent cut of >35% of a multi-sentence paragraph).
 3. **Surgical Voice-Preserving Rewrites (Deterministic Corpus-Driven)**:
    - Follow every **Mandatory Editorial Rules Corpus (`ED-01`..`ED-22`)** directive included in the packet (and inspect all rules via `novel_smell.py rules` / `editorial_corpus.json`).
@@ -92,6 +93,22 @@ Alternatively, launch the live browser Review Workbench (One-at-a-Time Focus Mod
  "post_apply_hook": {"cmd": ["python3", "tools/build_manuscript.py"], "cwd": "/path/to/project"}}
 ```
 External verifiers run on every LLM candidate (exit 1 = finding, blocked or warned per `mode`; other exits = "did not run", never a pass). The post-apply hook runs after files are patched (e.g. to rebuild the compiled manuscript from `drafts/`).
+
+### 5b. Scene Reader (read-only semantic pass)
+Static rules cannot see a narrator re-explaining a beat the scene already showed. Read whole scenes:
+```bash
+python3 novel_smell.py next-batch <path> --mode scene-audit [--full-sweep] --scenes 1
+python3 novel_smell.py submit-audit <path> --input /tmp/scene-audit.json   # exit 2 = some issues rejected
+```
+Report only `narrated_restatement` (with `evidence_pid` + verbatim `evidence_quote` from an EARLIER paragraph), `paraphrased_subtext`, `mid_scene_thesis_gloss`, `thematic_scene_button`; `issues: []` is the expected answer for a clean scene. The tool keeps an issue only with the live `content_hash` and a verbatim narrator `quote` (5+ words). A kept issue queues its paragraph; cutting (CUT_SPAN/TRIM_CLAUSE) the cited sentence is treated like a closer cut.
+
+### 5c. Semantic fidelity layer (optional, local)
+`python3 novel_smell.py install-nli` downloads a pinned DeBERTa-v3 NLI model (~255 MB, ONNX, CPU). Once installed it adds blocks to LLM edits that contradict or change the original (never removes one). `"require_nli": true` in `<state dir>/config.json` makes verification fail closed without it.
+
+### 5d. Gate 4 blind trial (the author's ear)
+`gate4-sample <path>` stratifies 30 passages (candidates / near-threshold / clean), shown blind; the AUTHOR marks each `gate4-mark <path> --n N --label F|V|U` (or `gate4-sample --interactive` at a terminal); `gate4-report` gives per-tier agreement, Cohen's kappa and Accept-Without-Edit. Never mark passages yourself.
+
+Packets also carry **the author's nearest past decisions** (accepted / rewritten / kept / ruled voice): match them.
 
 ### 6. Export Interactive HTML Heatmap (Optional)
 ```bash

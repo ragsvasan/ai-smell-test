@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -231,6 +232,12 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_next_batch(args: argparse.Namespace) -> int:
     manuscript = parse_manuscript(args.path)
     state = ProjectState(args.path)
+    if args.mode == "scene-audit":
+        from smell_engine.scene_audit import build_scene_audit_packet, format_scene_audit_markdown
+
+        sp = build_scene_audit_packet(state, manuscript, max_scenes=args.scenes, full_sweep=args.full_sweep)
+        print(format_scene_audit_markdown(sp) if args.format == "md" else json.dumps(sp, indent=2, ensure_ascii=False))
+        return 0
     packet = build_next_batch(
         state,
         manuscript,
@@ -258,7 +265,7 @@ def cmd_submit_audit(args: argparse.Namespace) -> int:
     payload = _read_json_input(args.input)
     res = record_audits(state, payload, manuscript=manuscript)
     print(json.dumps(res, indent=2))
-    return 0
+    return 2 if res.get("rejected") else 0  # like submit-rewrites: fix the rejected issues and resubmit
 
 
 def cmd_submit_rewrites(args: argparse.Namespace) -> int:
@@ -380,6 +387,98 @@ def cmd_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gate4_sample(args: argparse.Namespace) -> int:
+    from smell_engine import gate4
+
+    state = ProjectState(args.path)
+    if args.show is not None:
+        trial = gate4.load_trial(state)
+        item = next((i for i in (trial or {}).get("items", []) if i["n"] == args.show), None)
+        if item is None:
+            print(f"No passage {args.show}.", file=sys.stderr)
+            return 2
+        print(gate4.blind_view(item))
+        return 0
+    trial = gate4.load_trial(state)
+    labelled = bool(trial) and any(i.get("label") for i in trial.get("items", []))
+    if args.restart and labelled and not sys.stdin.isatty():
+        print("--restart would discard the author's labels; only the author, at a terminal, may restart a "
+              "labelled trial.", file=sys.stderr)
+        return 2
+    if not trial or args.restart:  # never silently redraw: passage numbers must keep their text
+        try:
+            if args.restart and trial:
+                print(f"archived previous trial: {gate4.archive_trial(state)}", file=sys.stderr)
+                trial["closed"] = True
+                from smell_engine.state import atomic_write_json
+                atomic_write_json(state.dir / "gate4_trial.json", trial)
+            trial = gate4.build_sample(state, parse_manuscript(args.path), count=args.count, seed=args.seed)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if args.interactive:
+        if not sys.stdin.isatty():
+            print("--interactive needs the author at a terminal.", file=sys.stderr)
+            return 2
+        for item in trial["items"]:
+            if item.get("label"):
+                continue
+            print(gate4.blind_view(item))
+            ans = input("> ").strip()
+            if not ans:
+                break
+            gate4.mark(state, item["n"], ans, "terminal")
+        print(json.dumps(gate4.report(state), indent=2))
+        return 0
+    left = [i["n"] for i in trial["items"] if not i.get("label")]
+    print(json.dumps({"passages": len(trial["items"]), "unlabelled": left, "pool_sizes": trial["pool_sizes"],
+                      "next": f"gate4-sample <path> --show {left[0]}" if left else "gate4-report <path>"}, indent=2))
+    return 0
+
+
+def cmd_gate4_mark(args: argparse.Namespace) -> int:
+    from smell_engine import gate4
+
+    tty = sys.stdin.isatty()
+    if not tty and not args.relayed_from_author:
+        print("gate4-mark off a terminal records the AUTHOR's answer only: pass --relayed-from-author with the "
+              "label they gave. Never label passages yourself.", file=sys.stderr)
+        return 2
+    try:
+        item = gate4.mark(ProjectState(args.path), args.n, args.label, "terminal" if tty else "chat", tag=args.tag)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps({"n": item["n"], "label": item["label"], "source": item["label_source"]}))
+    return 0
+
+
+def cmd_gate4_report(args: argparse.Namespace) -> int:
+    from smell_engine import gate4
+
+    try:
+        print(json.dumps(gate4.report(ProjectState(args.path)), indent=2))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_install_nli(args: argparse.Namespace) -> int:
+    from smell_engine.nli_gate import install, nli_status
+
+    if args.status:
+        print(json.dumps(nli_status(), indent=2))
+        return 0
+    try:
+        st = install(progress=lambda m: print(m, file=sys.stderr))
+    except Exception as exc:  # noqa: BLE001 — network/disk errors are reported, never half-installed
+        print(f"install-nli failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(st, indent=2))
+    return 0 if st["installed"] and st["loaded"] else 1
+
+
 def _sentence_diff(original: str, proposed: str) -> list[str]:
     """Sentence-level diff for review: cut sentences struck through, replacements shown in place."""
     import difflib
@@ -399,9 +498,30 @@ def _sentence_diff(original: str, proposed: str) -> list[str]:
             else:
                 out.extend(f"  [{i}] {a[i]}" for i in range(i1, i2))
             continue
+        if tag == "replace" and i2 - i1 == j2 - j1:
+            # one sentence edited in place (a clause trim, a surgical swap): show the words that went
+            out.extend(f"~ [{i}] {_word_diff(a[i], b[j])}" for i, j in zip(range(i1, i2), range(j1, j2)))
+            continue
         out.extend(f"- [{i}] ~~{a[i]}~~" for i in range(i1, i2))
         out.extend(f"+ {t}" for t in b[j1:j2])
     return out
+
+
+def _word_diff(old: str, new: str) -> str:
+    """Inline word diff: deleted runs as ~~x~~, added runs as **x**, the rest as written."""
+    import difflib
+
+    a, b = re.findall(r"\S+", old), re.findall(r"\S+", new)
+    parts: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            parts.append(" ".join(a[i1:i2]))
+            continue
+        if i2 > i1:
+            parts.append("~~" + " ".join(a[i1:i2]) + "~~")
+        if j2 > j1:
+            parts.append("**" + " ".join(b[j1:j2]) + "**")
+    return " ".join(parts)
 
 
 def cmd_review_one(args: argparse.Namespace) -> int:
@@ -523,7 +643,8 @@ def cmd_decide(args: argparse.Namespace) -> int:
                 hit = next((f for f in report.get("findings", []) if f["rule_id"] == rid), None)
                 phrase = hit["match"] if hit else "*"
             ruled.append(state.add_ruling(rid, phrase, why=args.why or f"Ruled on {args.id}"))
-        record_dismissal(rewrites, para, anchor)
+        record_dismissal(rewrites, para, anchor,
+                         decided_by="terminal" if _human_at_terminal() else "noninteractive")
         state.save_rewrites(rewrites)
         state.save_scan(analyze_manuscript(parse_manuscript(args.path), profile))  # ruling takes effect now
         print(json.dumps({"paragraph_id": args.id, "status": "dismissed", "ruled_voice": ruled,
@@ -533,7 +654,8 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if args.action == "keep" or (
         args.action == "accept" and rewrites.get(args.id, {}).get("status") == "suggest_keep"
     ):
-        record_dismissal(rewrites, para, anchor)
+        record_dismissal(rewrites, para, anchor,
+                         decided_by="terminal" if _human_at_terminal() else "noninteractive")
         state.save_rewrites(rewrites)
         print(json.dumps({"paragraph_id": args.id, "status": "dismissed"}, indent=2))
         return 0
@@ -591,7 +713,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
             rewrites, para, proposed, ver,
             source=source, rationale=rationale, rules_applied=rules_applied, allow_delete=allow_del,
             force=bool(args.force), force_reason=args.reason or "",
-            anchor=anchor,
+            anchor=anchor, decided_by="terminal" if interactive else "noninteractive",
         )
     except ApprovalRefused as exc:
         print(json.dumps({
@@ -700,7 +822,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_nb.add_argument("--scenes", type=int, default=2, help="Max scenes per batch (default 2)")
     p_nb.add_argument("--max-words", type=int, default=2500, help="Target word budget per packet (default 2500)")
     p_nb.add_argument("--chapter", help="Filter to a specific chapter ID (e.g. ch03)")
-    p_nb.add_argument("--mode", choices=["audit", "rewrite", "both"], default="both")
+    p_nb.add_argument("--mode", choices=["audit", "rewrite", "both", "scene-audit"], default="both",
+                      help="scene-audit: whole scenes for the read-only Scene Reader (no rewrites)")
+    p_nb.add_argument("--full-sweep", action="store_true", help="scene-audit: every scene, not only flagged ones")
     p_nb.add_argument("--include-audited", action="store_true")
     p_nb.add_argument("--format", choices=["json", "md"], default="md")
     p_nb.set_defaults(func=cmd_next_batch)
@@ -775,6 +899,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc.add_argument("--apply", action="store_true", help="Write this single change straight into the manuscript file with backup")
     p_dc.add_argument("--no-backup", action="store_true")
     p_dc.set_defaults(func=cmd_decide)
+
+    p_g4 = sub.add_parser("gate4-sample", help="Blind 30-passage author trial: sample, then mark F/V/U one passage at a time")
+    p_g4.add_argument("path", help="Manuscript path")
+    p_g4.add_argument("--count", type=int, default=30)
+    p_g4.add_argument("--seed", type=int)
+    p_g4.add_argument("--restart", action="store_true", help="discard a trial in progress")
+    p_g4.add_argument("--interactive", action="store_true", help="author at a terminal: show each passage and read F/V/U")
+    p_g4.add_argument("--show", type=int, help="print passage N (blind) and exit")
+    p_g4.set_defaults(func=cmd_gate4_sample)
+
+    p_g4m = sub.add_parser("gate4-mark", help="Record the AUTHOR's F/V/U for one trial passage (relayed from chat)")
+    p_g4m.add_argument("path", help="Manuscript path")
+    p_g4m.add_argument("--n", type=int, required=True)
+    p_g4m.add_argument("--label", required=True, choices=["F", "V", "U", "f", "v", "u"])
+    p_g4m.add_argument("--tag", help="the tag shown with the passage (required for a relayed label)")
+    p_g4m.add_argument("--relayed-from-author", action="store_true",
+                       help="required off a terminal: this label is the author's own answer, relayed verbatim")
+    p_g4m.set_defaults(func=cmd_gate4_mark)
+
+    p_g4r = sub.add_parser("gate4-report", help="Per-tier agreement, Cohen's kappa and Accept-Without-Edit for the trial")
+    p_g4r.add_argument("path", help="Manuscript path")
+    p_g4r.set_defaults(func=cmd_gate4_report)
+
+    p_ni = sub.add_parser("install-nli", help="Download the pinned local NLI model (~255 MB) for the semantic fidelity layer")
+    p_ni.add_argument("--status", action="store_true", help="Only report whether it is installed")
+    p_ni.set_defaults(func=cmd_install_nli)
 
     p_ab = sub.add_parser("auto-batch", help="Optional: run next-batch via local Ollama or cloud API key")
     p_ab.add_argument("path", help="Manuscript path")

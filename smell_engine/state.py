@@ -573,22 +573,22 @@ class ProjectState:
                     llm_boost += min(25, len(sev_items) * 10)
             combined_priority = min(100, sc["priority_score"] + llm_boost)
 
+            # A scene with nothing to triage (no candidate, echo, or audit) never sits in the queue:
+            # next-batch could only serve it as all-context and it could never be completed.
+            from .queue_builder import needs_triage
+
+            has_work = any(needs_triage(paras.get(pid, {}), audits.get(pid)) if pid in paras else True
+                           for pid in sc["paragraph_ids"])
             old = prev_items.get(sid)
             if old and old.get("scene_hash_sig") == scene_sig:
                 status = old.get("status", "pending")
-                # If it was previously marked clean/pending but now has new LLM audit issues, reopen
-                if status == "clean" and combined_priority >= 12:
+                # Previously clean but now has work (a new audit issue, a ruling change): reopen
+                if status == "clean" and (combined_priority >= 12 or has_work):
                     status = "pending"
             else:
-                status = "pending" if combined_priority >= 10 else "clean"
-            # A scene with nothing to triage (no candidate, echo, or audit) never sits in the queue:
-            # next-batch could only serve it as all-context and it could never be completed.
-            has_work = any(
-                paras.get(pid, {}).get("is_candidate", True)
-                or (paras.get(pid, {}).get("echo_hits") and paras.get(pid, {}).get("shape_signal_count", 0) >= 2)
-                or pid in audits
-                for pid in sc["paragraph_ids"]
-            )
+                # a CANDIDATE paragraph is work whatever the scene's priority score (one queued
+                # gloss or pivot pair scores low but must still be served)
+                status = "pending" if (combined_priority >= 10 or has_work) else "clean"
             if status == "pending" and not has_work:
                 status = "clean"
 
@@ -696,15 +696,17 @@ class ProjectState:
             cfg = read_json(self.dir / "config.json", default={}) or {}
         except (OSError, ValueError):
             # Unreadable config: verifiers fail closed in hooks; here, require the strict backend.
-            cfg = {"require_spacy": True}
+            cfg = {"require_spacy": True, "require_nli": True}
         book_rules = [r for r in (book or {}).get("rulings", []) if isinstance(r, dict)] if isinstance(book, dict) else []
-        if vb is None and not book_rules and not cfg.get("require_spacy"):
+        if vb is None and not book_rules and not cfg.get("require_spacy") and not cfg.get("require_nli"):
             return None
         vb = dict(vb or {})
         if book_rules:
             vb["ruled_voice"] = list(vb.get("ruled_voice", []) or []) + book_rules
         if isinstance(cfg, dict) and cfg.get("require_spacy"):
             vb["engine"] = {**(vb.get("engine") or {}), "require_spacy": True}
+        if isinstance(cfg, dict) and cfg.get("require_nli"):
+            vb["engine"] = {**(vb.get("engine") or {}), "require_nli": True}
         return vb
 
     def add_ruling(self, rule_id: str, phrase: str, why: str) -> dict[str, Any]:
