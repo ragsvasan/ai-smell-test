@@ -232,6 +232,14 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_next_batch(args: argparse.Namespace) -> int:
     manuscript = parse_manuscript(args.path)
     state = ProjectState(args.path)
+    if args.mode in {"craft", "develop"}:
+        from smell_engine import devedit, editor
+
+        pk = (editor.craft_packet(state, manuscript) if args.mode == "craft"
+              else devedit.build_packet(state, manuscript, max_scenes=args.scenes))
+        md = editor.craft_markdown(pk) if args.mode == "craft" else devedit.format_packet_markdown(pk)
+        print(md if args.format == "md" else json.dumps(pk, indent=2, ensure_ascii=False))
+        return 0
     if args.mode == "scene-audit":
         from smell_engine.scene_audit import build_scene_audit_packet, format_scene_audit_markdown
 
@@ -385,6 +393,199 @@ def cmd_rules(args: argparse.Namespace) -> int:
     for d in directives:
         print(f"  [{d['id']}] ({d['domain']}) {d['title']}: {d['rule']}")
     return 0
+
+
+def _fresh_scan(path: str, profile_name: str | None = None) -> tuple[Any, ProjectState, dict[str, Any]]:
+    """Parse the book and rescan it if its text changed since the last scan (the editor never works
+    from a stale report)."""
+    manuscript = parse_manuscript(path)
+    state = ProjectState(path)
+    try:
+        scan = state.load_scan()
+    except FileNotFoundError:
+        scan = {}
+    live = {p.id: p.content_hash for p in manuscript.paragraphs}
+    old = {pid: r.get("content_hash") for pid, r in (scan.get("paragraphs") or {}).items()}
+    if live != old:
+        profile = load_profile(profile_name or scan.get("profile") or "fiction")
+        scan = analyze_manuscript(manuscript, profile)
+        state.save_scan(scan)
+        print("(text changed since the last scan: rescanned)", file=sys.stderr)
+    return manuscript, state, scan
+
+
+def cmd_edit(args: argparse.Namespace) -> int:
+    from smell_engine import devedit, editor
+
+    try:
+        manuscript, state, _scan = _fresh_scan(args.path, args.profile)
+    except SourceAmbiguityError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if args.skip:
+        editor.set_skip(state, args.skip, True)
+    if args.unskip:
+        editor.set_skip(state, args.unskip, False)
+    step = editor.next_step(state, manuscript, only=args.pass_)
+    if args.format == "json":
+        print(json.dumps(step, indent=2, ensure_ascii=False))
+        return 0
+    st = step["status"]
+    d = st["develop"]
+    print(f"# Editor — next: {step['pass']} / {step['action']}")
+    print(f"develop {d['carded']}/{d['scenes']} scenes carded"
+          + (f" · letter: {d['letter']}" if d.get("letter") else "")
+          + f" | line: {st['line']['pending_scenes']} scene(s) | craft: {st['craft']['pending_paragraphs']} para(s)"
+          + (f" | copy: {st['copy']['pending_fixes']} fix(es), {st['copy']['questions']} question(s)"
+             if st["copy"]["built"] else " | copy: not started")
+          + f" | awaiting author: {st['awaiting_author']}"
+          + (f" | skipped: {', '.join(st['skipped'])}" if st["skipped"] else ""))
+    print(f"\n{step['say']}\n")
+    act = step["action"]
+    if act == "read_scenes":
+        print(devedit.format_packet_markdown(step["packet"]))
+    elif act == "letter_ready":
+        print(Path(step["letter_path"]).read_text(encoding="utf-8"))
+    elif act == "triage_packet":
+        print(format_batch_markdown(build_next_batch(state, manuscript, max_scenes=1, max_words=2500, mode="both")))
+    elif act == "craft_packet":
+        print(editor.craft_markdown(step["packet"]))
+    elif act == "review_one":
+        print(f"Run: review-one {args.path} --filter suggested --index 0   ({step['remaining']} waiting)")
+    elif act == "style_question":
+        q = step["question"]
+        print(f"Style question: '{q['variant']}' appears {q['count']}x; '{q['likely']}' appears {q['likely_count']}x.\n"
+              f"Is '{q['variant']}' a misspelling of '{q['likely']}', or a different name?\n"
+              f"Record: copyedit-name {args.path} --variant {q['variant']} --as {q['likely']}   (or --as distinct)")
+    elif act == "copy_fix":
+        f = step["fix"]
+        print(f"[{f['kind']}] {f['note']}\n  “{f['context']}”\n  {f['before']!r} -> {f['after']!r}\n"
+              f"Record: copyedit-decide {args.path} --id {f['id']} --action accept|keep"
+              + (f"  (author says 'all of them': add --all-like --expect {step['same_kind']})" if step["same_kind"] > 1 else ""))
+    return 0
+
+
+def cmd_submit_devcards(args: argparse.Namespace) -> int:
+    from smell_engine import devedit
+
+    manuscript = parse_manuscript(args.path)
+    res = devedit.record_cards(ProjectState(args.path), manuscript, _read_json_input(args.input))
+    print(json.dumps(res, indent=2))
+    return 2 if res["rejected"] else 0
+
+
+def cmd_letter(args: argparse.Namespace) -> int:
+    from smell_engine import editor
+
+    manuscript = parse_manuscript(args.path)
+    path = editor.write_letter(ProjectState(args.path), manuscript)
+    print(Path(path).read_text(encoding="utf-8"))
+    print(f"\n(written to {path})", file=sys.stderr)
+    return 0
+
+
+def cmd_copyedit(args: argparse.Namespace) -> int:
+    from smell_engine import copyedit
+
+    manuscript, state, _scan = _fresh_scan(args.path)
+    copyedit.build_queue(state, manuscript)
+    print(json.dumps(copyedit.summary(state), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_copyedit_name(args: argparse.Namespace) -> int:
+    from smell_engine import copyedit
+
+    state = ProjectState(args.path)
+    copyedit.answer_name(state, args.variant, args.as_)
+    copyedit.build_queue(state, parse_manuscript(args.path))
+    print(json.dumps({"variant": args.variant, "as": args.as_}))
+    return 0
+
+
+def cmd_copyedit_decide(args: argparse.Namespace) -> int:
+    """Accept (apply now) or keep one copyedit fix, or every identical fix with --all-like."""
+    from smell_engine import copyedit
+
+    manuscript, state, _scan = _fresh_scan(args.path)
+    copyedit.ensure_fresh(state, manuscript)
+    try:
+        chosen = copyedit.select(state, args.id, args.all_like)
+    except ValueError as exc:
+        print(f"{exc} (the book changed and the queue was rebuilt: run `edit --pass copy` for the current fix)",
+              file=sys.stderr)
+        return 2
+    if args.all_like and args.action == "accept":
+        # the author saw one instance and a count: apply all only when they confirmed that count,
+        # and only for fixes that cannot depend on the sentence around them
+        if args.expect != len(chosen):
+            print(json.dumps({"refused": f"--all-like covers {len(chosen)} instance(s); show them to the author "
+                                         f"and pass --expect {len(chosen)}",
+                              "instances": [f["context"] for f in chosen]}, indent=2, ensure_ascii=False))
+            return 2
+        if chosen[0]["kind"] not in copyedit.SAFE_BULK and not _human_at_terminal():
+            print(f"--all-like is refused off a terminal for '{chosen[0]['kind']}' fixes: each depends on its "
+                  "sentence. Decide them one at a time.", file=sys.stderr)
+            return 2
+    if args.action == "keep":
+        n = copyedit.dismiss(state, [f["id"] for f in chosen])
+        print(json.dumps({"kept_original": n}))
+        return 0
+    pmap = manuscript.paragraph_map()
+    rewrites = state.load_rewrites()
+    anchors = paragraph_anchors(manuscript, state)
+    decided_by = "terminal" if _human_at_terminal() else "noninteractive"
+    by_para: dict[str, list[dict[str, Any]]] = {}
+    for f in chosen:
+        by_para.setdefault(f["paragraph_id"], []).append(f)
+    approved, skipped = [], []
+    for pid, fixes in by_para.items():
+        para = pmap.get(pid)
+        rec = rewrites.get(pid) or {}
+        if para is None or any(f["content_hash"] != para.content_hash for f in fixes):
+            skipped.append({"paragraph_id": pid, "reason": "paragraph changed; rerun copyedit"})
+            continue
+        if rec.get("status") in {"verified", "needs_revision", "suggest_keep", "approved"} and \
+                rec.get("original_hash") == para.content_hash:
+            skipped.append({"paragraph_id": pid, "reason": "a line-edit decision is open on this paragraph; decide it first"})
+            continue
+        try:
+            proposed = copyedit.apply_fixes(para.text, fixes)
+        except ValueError as exc:
+            skipped.append({"paragraph_id": pid, "reason": str(exc)})
+            continue
+        from smell_engine.hooks import run_external_verifiers
+        from smell_engine.verifier import _project_dir
+
+        ext_hard, _ext_warn = run_external_verifiers(state.dir, proposed, project_root=_project_dir(state))
+        if ext_hard:
+            skipped.append({"paragraph_id": pid, "reason": "; ".join(ext_hard)})
+            continue
+        ver = {"passed": True, "hard_failures": [], "warnings": [], "action": "copyedit",
+               "fixes": [{k: f[k] for k in ("kind", "before", "after", "start")} for f in fixes]}
+        record_author_approval(rewrites, para, proposed, ver, source="copyedit",
+                               rationale="; ".join(sorted({f["note"] for f in fixes})), rules_applied=[],
+                               allow_delete=False, anchor=anchors.get(pid), decided_by=decided_by)
+        approved.append(pid)
+    state.save_rewrites(rewrites)
+    out: dict[str, Any] = {"approved_paragraphs": approved, "skipped": skipped}
+    if approved:
+        try:
+            res = apply_verified_rewrites(state, manuscript, dry_run=False, backup=True,
+                                          only_paragraph_ids=set(approved), allow_compiled=args.allow_compiled)
+        except CompiledTargetError as exc:
+            for pid in approved:  # never leave an approval behind for a write that was refused
+                rewrites.pop(pid, None)
+            state.save_rewrites(rewrites)
+            print(str(exc), file=sys.stderr)
+            return 2
+        out["applied"] = res
+        ms_after, state, _ = _fresh_scan(args.path)
+        copyedit.build_queue(state, ms_after)
+    print(json.dumps(out, indent=2))
+    if out.get("applied", {}).get("post_apply_hook_failed"):
+        return 2
+    return 2 if skipped and not approved else 0
 
 
 def cmd_gate4_sample(args: argparse.Namespace) -> int:
@@ -822,7 +1023,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_nb.add_argument("--scenes", type=int, default=2, help="Max scenes per batch (default 2)")
     p_nb.add_argument("--max-words", type=int, default=2500, help="Target word budget per packet (default 2500)")
     p_nb.add_argument("--chapter", help="Filter to a specific chapter ID (e.g. ch03)")
-    p_nb.add_argument("--mode", choices=["audit", "rewrite", "both", "scene-audit"], default="both",
+    p_nb.add_argument("--mode", choices=["audit", "rewrite", "both", "scene-audit", "craft", "develop"], default="both",
                       help="scene-audit: whole scenes for the read-only Scene Reader (no rewrites)")
     p_nb.add_argument("--full-sweep", action="store_true", help="scene-audit: every scene, not only flagged ones")
     p_nb.add_argument("--include-audited", action="store_true")
@@ -899,6 +1100,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_dc.add_argument("--apply", action="store_true", help="Write this single change straight into the manuscript file with backup")
     p_dc.add_argument("--no-backup", action="store_true")
     p_dc.set_defaults(func=cmd_decide)
+
+    p_ed = sub.add_parser("edit", help="The full editor: rescan if needed, then show the ONE next step "
+                                        "(develop -> line -> craft -> copy)")
+    p_ed.add_argument("path", help="Manuscript path (a workspace root uses its active project)")
+    p_ed.add_argument("--pass", dest="pass_", choices=["develop", "line", "craft", "copy"], help="only this pass")
+    p_ed.add_argument("--skip", choices=["develop", "line", "craft", "copy"], help="skip a pass from now on")
+    p_ed.add_argument("--unskip", choices=["develop", "line", "craft", "copy"])
+    p_ed.add_argument("--profile", choices=["fiction", "nonfiction", "hybrid"], help="for a first scan")
+    p_ed.add_argument("--format", choices=["md", "json"], default="md")
+    p_ed.set_defaults(func=cmd_edit)
+
+    p_dc2 = sub.add_parser("submit-devcards", help="Record developmental scene cards (quotes checked verbatim)")
+    p_dc2.add_argument("path")
+    p_dc2.add_argument("--input", required=True, help="cards JSON or '-'")
+    p_dc2.set_defaults(func=cmd_submit_devcards)
+
+    p_lt = sub.add_parser("letter", help="Write the editorial letter from the scene cards")
+    p_lt.add_argument("path")
+    p_lt.set_defaults(func=cmd_letter)
+
+    p_ce = sub.add_parser("copyedit", help="Build the book's style sheet and pending copyedit fixes")
+    p_ce.add_argument("path")
+    p_ce.set_defaults(func=cmd_copyedit)
+
+    p_cn = sub.add_parser("copyedit-name", help="Answer a style question: a name variant is a misspelling, or distinct")
+    p_cn.add_argument("path")
+    p_cn.add_argument("--variant", required=True)
+    p_cn.add_argument("--as", dest="as_", required=True, help="the correct spelling, or 'distinct'")
+    p_cn.set_defaults(func=cmd_copyedit_name)
+
+    p_cd = sub.add_parser("copyedit-decide", help="Accept (applied now) or keep one copyedit fix")
+    p_cd.add_argument("path")
+    p_cd.add_argument("--id", required=True)
+    p_cd.add_argument("--action", required=True, choices=["accept", "keep"])
+    p_cd.add_argument("--all-like", action="store_true", help="every pending fix with the same before -> after")
+    p_cd.add_argument("--expect", type=int, help="with --all-like: the instance count the author confirmed")
+    p_cd.add_argument("--allow-compiled", action="store_true")
+    p_cd.set_defaults(func=cmd_copyedit_decide)
 
     p_g4 = sub.add_parser("gate4-sample", help="Blind 30-passage author trial: sample, then mark F/V/U one passage at a time")
     p_g4.add_argument("path", help="Manuscript path")

@@ -13,6 +13,9 @@ one of those passed the old gate. The rebuild is organized around the workspace 
 INTENT**: the detector only measures; every verdict that a construction is voice is the book's, and
 lives in `<project>/notes/ai-smell-allow.json` with its `why`.
 
+> **For a full edit of a book, use `/edit`**: developmental letter, line edit, line craft, copyedit,
+> one step at a time. This skill is the line-edit engine inside it, and is still usable on its own.
+
 ## One-time setup (per machine)
 
 - `python3 /Users/rags/ai-smell-test/novel_smell.py install-nli` installs the local meaning-check model

@@ -110,6 +110,15 @@ Report only `narrated_restatement` (with `evidence_pid` + verbatim `evidence_quo
 
 Packets also carry **the author's nearest past decisions** (accepted / rewritten / kept / ruled voice): match them.
 
+### 5e. The full editor (`edit`)
+`python3 novel_smell.py edit <path>` runs the book through an editor's passes in order and prints ONE next step:
+1. **develop**: read each scene whole and fill a card (`submit-devcards`, quotes verbatim). The cards cover purpose, change, stakes, repeats, sags, arcs, threads, plot holes, motivation and missing context. The editorial letter (`<project>/notes/editorial-letter.md`) follows.
+2. **line**: the AI-tell triage above.
+3. **craft**: filter verbs, tag adverbs, ornate tags, "began to", adverb pile-ups, hedges, walls of text, semicolon clots (`next-batch --mode craft`).
+4. **copy**: the book's style sheet (its `notes/spelling.json`, majority ellipsis/dash/number/hyphen forms, the author's answers on name variants). Exact fixes go through `copyedit-decide --action accept|keep [--all-like]`, never inside quoted speech.
+
+Suggestions awaiting the author always come first. `--skip/--unskip/--pass` control the passes.
+
 ### 6. Export Interactive HTML Heatmap (Optional)
 ```bash
 python3 novel_smell.py report <path> --html manuscript-smell-report.html
